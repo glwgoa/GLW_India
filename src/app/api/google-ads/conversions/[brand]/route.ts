@@ -8,6 +8,12 @@ export const dynamic = "force-dynamic";
 
 // Google matches clicks for 90 days, so older bookings can't be attributed.
 const MAX_AGE_DAYS = 85;
+// URL slug -> bookings.brand. Google needs the URL to end in .csv, so the brand lives in the path.
+const BRANDS: Record<string, string> = {
+  "life-on-yachts": "Life on Yachts",
+  "waterz-goa": "Waterz Goa",
+  goacruising: "GoaCruising",
+};
 const CONVERSION_NAME = "Booking (profit)";
 
 const csvCell = (v: string | number) => {
@@ -27,10 +33,10 @@ function authorized(request: Request) {
  * CSV feed for Google Ads' scheduled "HTTPS" conversion import.
  * Lists confirmed bookings (advance received, not cancelled) from the last 85 days with a
  * profit above 0. Google dedupes on "Order ID", so repeated fetches are safe.
- * Filtered to one brand with ?brand=<name> (required).
+ * One feed per brand: /api/google-ads/conversions/<brand-slug>.csv.
  * Protected with HTTP basic auth (GOOGLE_ADS_FEED_USER / GOOGLE_ADS_FEED_PASSWORD).
  */
-export async function GET(request: Request) {
+export async function GET(request: Request, { params }: { params: Promise<{ brand: string }> }) {
   if (!authorized(request)) {
     return new NextResponse("Unauthorized", {
       status: 401,
@@ -42,9 +48,10 @@ export async function GET(request: Request) {
   if (!url || !key) return NextResponse.json({ error: "Supabase env missing" }, { status: 500 });
   const supabase = createClient(url, key, { auth: { persistSession: false } });
 
-  // One feed per brand (each brand has its own Google Ads account): ?brand=Life on Yachts
-  const brand = new URL(request.url).searchParams.get("brand")?.trim();
-  if (!brand) return NextResponse.json({ error: "brand is required, e.g. ?brand=Life%20on%20Yachts" }, { status: 400 });
+  // One feed per brand (each brand has its own Google Ads account): /conversions/life-on-yachts.csv
+  const slug = (await params).brand.replace(/\.csv$/, "");
+  const brand = BRANDS[slug];
+  if (!brand) return NextResponse.json({ error: `Unknown brand. Use one of: ${Object.keys(BRANDS).join(", ")}` }, { status: 404 });
 
   const since = new Date(Date.now() - MAX_AGE_DAYS * 86400 * 1000).toISOString();
   const { data, error } = await supabase
