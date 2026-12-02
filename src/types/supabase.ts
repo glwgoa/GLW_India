@@ -66,6 +66,8 @@ export type Database = {
         Row: {
           add_ons: string[] | null
         add_on_items: Json | null
+        ads_conversion_error: string | null
+        ads_conversion_sent_at: string | null
           advance_amount: number | null
           confirmation_sent_at: string | null
           confirmation_sent_by: string | null
@@ -112,6 +114,8 @@ export type Database = {
         Insert: {
           add_ons?: string[] | null
         add_on_items?: Json | null
+        ads_conversion_error?: string | null
+        ads_conversion_sent_at?: string | null
           advance_amount?: number | null
           confirmation_sent_at?: string | null
           confirmation_sent_by?: string | null
@@ -158,6 +162,8 @@ export type Database = {
         Update: {
           add_ons?: string[] | null
         add_on_items?: Json | null
+        ads_conversion_error?: string | null
+        ads_conversion_sent_at?: string | null
           advance_amount?: number | null
           confirmation_sent_at?: string | null
           confirmation_sent_by?: string | null

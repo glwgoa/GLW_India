@@ -1,5 +1,5 @@
 import "server-only";
-import { createSign } from "node:crypto";
+import { createHash, createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 // Google Ads REST client. Credentials come from server env vars only:
@@ -105,7 +105,7 @@ async function accessToken(e: Creds): Promise<string> {
 async function call(path: string, body: unknown, customerId?: string) {
   const e = env();
   if (!e) throw new Error("Google Ads is not connected yet.");
-  const res = await fetch(`${API}/customers/${customerId ?? e.customerId}/${path}`, {
+  const res = await fetch(`${API}/customers/${customerId ?? e.customerId}${path.startsWith(":") ? "" : "/"}${path}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${await accessToken(e)}`,
@@ -197,4 +197,67 @@ export async function setBudgetAmount(accountId: string, budgetId: string, daily
       },
     ],
   }, accountId);
+}
+
+export type ClickConversion = {
+  gclid?: string | null;
+  /** Customer phone as typed; sent hashed (enhanced conversions for leads). */
+  phone?: string | null;
+  orderId: string;
+  value: number; // rupees
+  at: Date;
+};
+
+/** Phone in E.164 (+91 assumed for 10-digit numbers), or null if it doesn't look like a phone. */
+export function toE164(raw: string | null | undefined) {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
+  if (digits.length >= 11 && digits.length <= 15) return `+${digits}`;
+  return null;
+}
+
+/** IST wall-clock time in the "yyyy-mm-dd hh:mm:ss+05:30" form Google Ads expects. */
+export function adsDateTime(d: Date) {
+  const ist = new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString();
+  return `${ist.slice(0, 10)} ${ist.slice(11, 19)}+05:30`;
+}
+
+/**
+ * Uploads one offline click conversion. Resolves to null on success, or to
+ * Google's rejection message (bad/expired gclid, duplicate, ...). Throws on
+ * network or auth problems so the caller can retry later.
+ * Needs GOOGLE_ADS_CONVERSION_ACTION_ID; GOOGLE_ADS_CONVERSION_CUSTOMER_ID
+ * is the client account that owns the action (defaults to the main account).
+ */
+export async function uploadClickConversion(c: ClickConversion): Promise<string | null> {
+  const e = env();
+  const actionId = process.env.GOOGLE_ADS_CONVERSION_ACTION_ID;
+  if (!e || !actionId) throw new Error("Google Ads conversion upload is not configured.");
+  const customerId = process.env.GOOGLE_ADS_CONVERSION_CUSTOMER_ID ?? e.customerId;
+  const e164 = toE164(c.phone);
+  if (!c.gclid && !e164) return "No gclid and no usable phone number to match on.";
+  const json = await call(
+    ":uploadClickConversions",
+    {
+      conversions: [
+        {
+          ...(c.gclid ? { gclid: c.gclid } : {}),
+          ...(e164
+            ? { userIdentifiers: [{ hashedPhoneNumber: createHash("sha256").update(e164).digest("hex") }] }
+            : {}),
+          conversionAction: `customers/${customerId}/conversionActions/${actionId}`,
+          conversionDateTime: adsDateTime(c.at),
+          conversionValue: Math.round(c.value * 100) / 100,
+          currencyCode: "INR",
+          orderId: c.orderId,
+        },
+      ],
+      partialFailure: true,
+      validateOnly: false,
+    },
+    customerId,
+  );
+  const failure = json.partialFailureError?.message as string | undefined;
+  return failure ?? null;
 }
