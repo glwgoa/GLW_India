@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Clock } from "lucide-react";
+import { Clock, Plus } from "lucide-react";
 import { ClockWidget } from "./clock-widget";
 import { AttendanceTable } from "./attendance-table";
+import { AttendanceFormDialog } from "./attendance-form-dialog";
+import { Button } from "@/components/ui/button";
 import { ImportAttendanceDialog } from "./import-attendance-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeaderIcon } from "@/components/page-header-icon";
@@ -40,6 +42,27 @@ export function AttendanceClient({
   function handleClockOut(record: AttendanceRow) {
     setOpenRecord(null);
     setOwnRows((prev) => prev.map((r) => (r.id === record.id ? record : r)));
+  }
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<AttendanceRow | null>(null);
+  const [formKey, setFormKey] = useState(0);
+
+  function openForm(record: AttendanceRow | null) {
+    setEditing(record);
+    setFormKey((k) => k + 1);
+    setFormOpen(true);
+  }
+
+  function handleSaved(row: AttendanceRow, isNew: boolean) {
+    setOrgRows((prev) => (isNew ? [row, ...prev] : prev.map((r) => (r.id === row.id ? row : r))));
+    // Keep "My attendance" and the clock widget in sync if the developer edited their own record.
+    if (row.user_id === userId) {
+      setOwnRows((prev) =>
+        isNew ? [row, ...prev] : prev.map((r) => (r.id === row.id ? { ...r, ...row } : r)),
+      );
+      setOpenRecord((cur) => (cur && cur.id === row.id ? (row.clock_out ? null : row) : cur));
+    }
   }
 
   function handleImported(records: AttendanceRow[]) {
@@ -92,12 +115,29 @@ export function AttendanceClient({
             showNote={isAdmin}
             actions={
               isDeveloper && (
-                <ImportAttendanceDialog employees={employees} onImported={handleImported} />
+                <>
+                  <Button size="sm" onClick={() => openForm(null)}>
+                    <Plus />
+                    Add attendance
+                  </Button>
+                  <ImportAttendanceDialog employees={employees} onImported={handleImported} />
+                </>
               )
             }
+            onEdit={isDeveloper ? openForm : undefined}
           />
         </TabsContent>
       </Tabs>
+      {isDeveloper && (
+        <AttendanceFormDialog
+          key={formKey}
+          open={formOpen}
+          onOpenChange={setFormOpen}
+          record={editing}
+          employees={employees}
+          onSaved={handleSaved}
+        />
+      )}
     </div>
   );
 }

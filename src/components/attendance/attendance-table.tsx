@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { Pencil, X } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -31,6 +31,7 @@ export function AttendanceTable({
   showEmployee,
   showNote,
   actions,
+  onEdit,
 }: {
   rows: AttendanceRow[];
   showEmployee: boolean;
@@ -38,6 +39,8 @@ export function AttendanceTable({
   showNote: boolean;
   /** Extra controls (e.g. Import CSV) rendered next to Download CSV. */
   actions?: React.ReactNode;
+  /** When set (developer only), each row gets an Edit button. */
+  onEdit?: (row: AttendanceRow) => void;
 }) {
   const [nameFilter, setNameFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -88,7 +91,12 @@ export function AttendanceTable({
   }
 
   if (rows.length === 0) {
-    return <p className="text-sm text-muted-foreground">No attendance records yet.</p>;
+    return (
+      <div className="space-y-3">
+        {actions && <div className="flex justify-end gap-2">{actions}</div>}
+        <p className="text-sm text-muted-foreground">No attendance records yet.</p>
+      </div>
+    );
   }
 
   return (
@@ -160,6 +168,7 @@ export function AttendanceTable({
                 <TableHead>Status</TableHead>
                 <TableHead>Task</TableHead>
                 {showNote && <TableHead>Note</TableHead>}
+                {onEdit && <TableHead className="w-12" />}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -189,6 +198,18 @@ export function AttendanceTable({
                   {showNote && (
                     <TableCell className="max-w-48 truncate text-muted-foreground">
                       {row.note ?? "—"}
+                    </TableCell>
+                  )}
+                  {onEdit && (
+                    <TableCell>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Edit attendance"
+                        onClick={() => onEdit(row)}
+                      >
+                        <Pencil />
+                      </Button>
                     </TableCell>
                   )}
                 </TableRow>
