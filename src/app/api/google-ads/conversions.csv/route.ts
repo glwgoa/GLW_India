@@ -53,7 +53,7 @@ export async function GET(request: Request) {
     .limit(5000);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const lines = ["Google Click ID,Phone,Conversion Name,Conversion Time,Conversion Value,Conversion Currency,Order ID"];
+  const lines = ["Google Click ID,Phone,Conversion Name,Conversion Time,Conversion Value,Conversion Currency,Order ID,Event Source"];
   for (const row of (data ?? []) as unknown as BookingRow[]) {
     const profit = computeProfit(row);
     const phone = toE164(row.customer_contact);
@@ -67,6 +67,7 @@ export async function GET(request: Request) {
         Math.round(profit * 100) / 100,
         "INR",
         row.id,
+        "OTHER",
       ]
         .map(csvCell)
         .join(","),
