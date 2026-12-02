@@ -1,5 +1,5 @@
 import { hasKidsPriceFields, isPerGuestCategory } from "@/lib/booking-yacht";
-import type { BookingRow } from "@/types/booking";
+import type { AddOnItem, BookingRow } from "@/types/booking";
 
 /**
  * For Dinner Cruise and Sunset Cruise bookings, sale price and B2B price
@@ -26,6 +26,16 @@ function hasKidsPricing(booking: Pick<BookingRow, "item">) {
  * number of kids). The kids price is entered per booking (kids_price),
  * separate from the adult sale_price.
  */
+/** Sum of the add-ons' B2B prices (our cost). */
+export function addOnsB2bTotal(items: AddOnItem[] | null | undefined) {
+  return (items ?? []).reduce((sum, i) => sum + (Number(i.b2b_price) || 0), 0);
+}
+
+/** Sum of the add-ons' customer prices. Display only: the typed sale price already includes them. */
+export function addOnsSaleTotal(items: AddOnItem[] | null | undefined) {
+  return (items ?? []).reduce((sum, i) => sum + (Number(i.sale_price) || 0), 0);
+}
+
 export function effectiveSalePrice(
   booking: Pick<BookingRow, "item" | "guest_count" | "kids_count" | "kids_price" | "sale_price">,
 ) {
@@ -57,13 +67,18 @@ export function effectiveB2bPrice(
     | "transport_type"
     | "pickup_drop_price"
     | "pickup_drop_guest_count"
+    | "add_on_items"
   >,
 ) {
+  const addOnsB2b = addOnsB2bTotal(booking.add_on_items);
   const kidsB2bCost =
     hasKidsPricing(booking) && booking.kids_count
       ? (booking.kids_b2b_price ?? 0) * booking.kids_count
       : 0;
-  if (booking.b2b_price == null) return kidsB2bCost > 0 ? kidsB2bCost : null;
+  if (booking.b2b_price == null) {
+    const partial = kidsB2bCost + addOnsB2b;
+    return partial > 0 ? partial : null;
+  }
   const multiplier = guestMultiplier(booking);
   const base = booking.b2b_price * multiplier;
   const pickupDropMultiplier = booking.pickup_drop_guest_count ?? multiplier;
@@ -71,7 +86,7 @@ export function effectiveB2bPrice(
     booking.transport_type === "pickup_drop"
       ? (booking.pickup_drop_price ?? 0) * pickupDropMultiplier
       : 0;
-  return base + extra + kidsB2bCost;
+  return base + extra + kidsB2bCost + addOnsB2b;
 }
 
 /**
@@ -92,8 +107,11 @@ export function computeProfit(
     | "transport_type"
     | "pickup_drop_price"
     | "pickup_drop_guest_count"
+    | "add_on_items"
   >,
 ) {
+  // The staff-typed sale price already INCLUDES the add-ons' customer prices,
+  // so they are not added on top here; only add-on B2B costs reduce profit.
   const salePrice = effectiveSalePrice(booking);
   const b2bPrice = effectiveB2bPrice(booking);
   if (salePrice == null || b2bPrice == null) return null;

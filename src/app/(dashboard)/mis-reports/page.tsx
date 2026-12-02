@@ -19,7 +19,7 @@ export default async function MisReportsPage() {
     supabase
       .from("bookings")
       .select(
-        "brand, source, booking_date, status, sale_price, guest_count, kids_count, kids_price, b2b_price, kids_b2b_price, transport_type, pickup_drop_price, pickup_drop_guest_count, item:catalog_items(category)",
+        "brand, source, booking_date, status, sale_price, guest_count, kids_count, kids_price, b2b_price, kids_b2b_price, add_on_items, transport_type, pickup_drop_price, pickup_drop_guest_count, item:catalog_items(category)",
       ),
   ]);
 

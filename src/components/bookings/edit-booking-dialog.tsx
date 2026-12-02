@@ -2,6 +2,7 @@
 
 import { TimeInput } from "@/components/ui/time-input";
 import { useState } from "react";
+import { AddOnsPicker, buildAddOnItems, selectionFromBooking, type AddOnSelection } from "@/components/bookings/add-ons-picker";
 import { toast } from "sonner";
 import { Loader2, Pencil } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -30,7 +31,6 @@ import {
   DUDHSAGAR_SUB_CATEGORY_NAME,
   GOA_TRIP_PICKUP_LOCATIONS,
   SUNSET_CRUISE_CATEGORY_NAME,
-  YACHT_ADD_ONS,
   YACHT_CATEGORY_NAME,
   hasKidsPriceFields,
   needsCustomerContact,
@@ -103,7 +103,9 @@ export function EditBookingDialog({
   const [salePrice, setSalePrice] = useState(booking.sale_price != null ? String(booking.sale_price) : "");
   const [kidsPrice, setKidsPrice] = useState(booking.kids_price != null ? String(booking.kids_price) : "");
   const [status, setStatus] = useState<BookingStatus>(booking.status);
-  const [addOns, setAddOns] = useState<string[]>(booking.add_ons ?? []);
+  const [addOns, setAddOns] = useState<AddOnSelection>(() =>
+    selectionFromBooking(booking.add_ons, booking.add_on_items),
+  );
   const [transportType, setTransportType] = useState<string>(booking.transport_type ?? "");
   const [advPaidTo, setAdvPaidTo] = useState<string>(booking.adv_paid_to ?? "");
   const [yachtPackage, setYachtPackage] = useState<string>(
@@ -137,7 +139,7 @@ export function EditBookingDialog({
       setVendorId(product.vendor_id);
     }
     if (product?.category !== YACHT_CATEGORY_NAME) {
-      setAddOns([]);
+      setAddOns({});
     }
     if (product?.category !== DINNER_CRUISE_CATEGORY_NAME) {
       setTransportType("");
@@ -153,10 +155,6 @@ export function EditBookingDialog({
     savedPackage && !YACHT_PACKAGES.some((p) => packageKey(p) === packageKey(savedPackage))
       ? [savedPackage, ...YACHT_PACKAGES]
       : YACHT_PACKAGES;
-
-  function toggleAddOn(addOn: string) {
-    setAddOns((prev) => (prev.includes(addOn) ? prev.filter((a) => a !== addOn) : [...prev, addOn]));
-  }
 
   async function handleSubmit(formData: FormData) {
     const date = formData.get("bookingDate") as string;
@@ -240,7 +238,8 @@ export function EditBookingDialog({
         end_time: isYacht ? endTime : null,
         sailing_hours: pkg?.sailing ?? null,
         anchorage_hours: pkg?.anchorage ?? null,
-        add_ons: isYacht && addOns.length > 0 ? addOns : null,
+        add_ons: isYacht && Object.keys(addOns).length > 0 ? Object.keys(addOns) : null,
+        add_on_items: isYacht && Object.keys(addOns).length > 0 ? buildAddOnItems(addOns, products) : null,
         guest_count: guestCountRaw ? Number(guestCountRaw) : null,
         pickup_location: isGoaTrip || (isDinnerCruise && isPickupDrop) ? pickupLocation || null : null,
         kids_count: isPerGuestPricing && showOlderKids && kidsCountRaw ? Number(kidsCountRaw) : null,
@@ -602,22 +601,7 @@ export function EditBookingDialog({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label>Add-ons</Label>
-                <div className="flex flex-wrap gap-2">
-                  {YACHT_ADD_ONS.map((addOn) => (
-                    <Button
-                      key={addOn}
-                      type="button"
-                      size="sm"
-                      variant={addOns.includes(addOn) ? "default" : "outline"}
-                      onClick={() => toggleAddOn(addOn)}
-                    >
-                      {addOn}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+              <AddOnsPicker selection={addOns} onChange={setAddOns} products={products} />
             </div>
           )}
 

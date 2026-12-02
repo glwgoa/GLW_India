@@ -6,12 +6,22 @@ export type BookingStatus =
   | "cancelled"
   | "cancelled_refunded";
 
+/** One priced add-on on a booking. Prices are rupees; b2b_price is our cost, sale_price what the customer pays. */
+export type AddOnItem = {
+  name: string;
+  b2b_price: number;
+  sale_price: number;
+  product_id?: string;
+  product_name?: string;
+};
+
 export type TransportType = "pickup_drop" | "direct_jetty";
 
 export type BookingProduct = {
   id: string;
   name: string;
   sale_price: number | null;
+  b2b_price?: number | null;
   kids_sale_price: number | null;
   category: string | null;
   sub_category?: string | null;
@@ -41,6 +51,7 @@ export type BookingRow = {
   sailing_hours: number | null;
   anchorage_hours: number | null;
   add_ons: string[] | null;
+  add_on_items: AddOnItem[] | null;
   guest_count: number | null;
   kids_count: number | null;
   kids_price: number | null;

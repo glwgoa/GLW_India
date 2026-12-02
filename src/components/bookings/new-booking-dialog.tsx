@@ -2,6 +2,7 @@
 
 import { TimeInput } from "@/components/ui/time-input";
 import { useEffect, useRef, useState } from "react";
+import { AddOnsPicker, buildAddOnItems, selectionFromBooking, type AddOnSelection } from "@/components/bookings/add-ons-picker";
 import { toast } from "sonner";
 import { Link2, Loader2, Plus, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -31,7 +32,6 @@ import {
   DUDHSAGAR_SUB_CATEGORY_NAME,
   GOA_TRIP_PICKUP_LOCATIONS,
   SUNSET_CRUISE_CATEGORY_NAME,
-  YACHT_ADD_ONS,
   YACHT_CATEGORY_NAME,
   hasKidsPriceFields,
   needsCustomerContact,
@@ -70,7 +70,7 @@ type BookingDraft = {
     productId: string;
     salePrice: string;
     kidsPrice: string;
-    addOns: string[];
+    addOns: AddOnSelection;
     transportType: string;
     advPaidTo?: string;
     subCategory?: string;
@@ -146,7 +146,7 @@ export function NewBookingDialog({
     const product = products.find((p) => p.id === initialProductId);
     return product?.kids_sale_price != null ? String(product.kids_sale_price) : "";
   });
-  const [addOns, setAddOns] = useState<string[]>([]);
+  const [addOns, setAddOns] = useState<AddOnSelection>({});
   const [transportType, setTransportType] = useState<string>("");
   const [advPaidTo, setAdvPaidTo] = useState<string>("");
   const [yachtPackage, setYachtPackage] = useState<string>("");
@@ -221,7 +221,8 @@ export function NewBookingDialog({
     setProductId(d.productId);
     setSalePrice(d.salePrice);
     setKidsPrice(d.kidsPrice);
-    setAddOns(d.addOns);
+    // Older drafts stored a plain list of names.
+    setAddOns(Array.isArray(d.addOns) ? selectionFromBooking(d.addOns, null) : (d.addOns ?? {}));
     setTransportType(d.transportType);
     setAdvPaidTo(d.advPaidTo ?? "");
     setSubCategory(d.subCategory ?? "");
@@ -267,7 +268,7 @@ export function NewBookingDialog({
     setCategory("");
     setSalePrice("");
     setKidsPrice("");
-    setAddOns([]);
+    setAddOns({});
     setTransportType("");
     setAdvPaidTo("");
     setSubCategory("");
@@ -353,7 +354,7 @@ export function NewBookingDialog({
     setProductId("");
     setSalePrice("");
     setKidsPrice("");
-    setAddOns([]);
+    setAddOns({});
     setTransportType("");
     setSubCategory("");
     setPickupLocation("");
@@ -377,10 +378,6 @@ export function NewBookingDialog({
     if (product?.vendor_id) {
       setVendorId(product.vendor_id);
     }
-  }
-
-  function toggleAddOn(addOn: string) {
-    setAddOns((prev) => (prev.includes(addOn) ? prev.filter((a) => a !== addOn) : [...prev, addOn]));
   }
 
   async function handleSubmit(formData: FormData) {
@@ -486,7 +483,8 @@ export function NewBookingDialog({
             sailing_hours: pkg?.sailing ?? null,
             anchorage_hours: pkg?.anchorage ?? null,
             b2b_price: yachtB2b,
-            add_ons: addOns.length > 0 ? addOns : null,
+            add_ons: Object.keys(addOns).length > 0 ? Object.keys(addOns) : null,
+            add_on_items: Object.keys(addOns).length > 0 ? buildAddOnItems(addOns, products) : null,
           }
         : {}),
       ...(isDinnerCruise
@@ -518,7 +516,7 @@ export function NewBookingDialog({
     setCategory(resetProduct?.category ?? "");
     setSalePrice(resetProduct?.sale_price != null ? String(resetProduct.sale_price) : "");
     setKidsPrice(resetProduct?.kids_sale_price != null ? String(resetProduct.kids_sale_price) : "");
-    setAddOns([]);
+    setAddOns({});
     setTransportType("");
     setAdvPaidTo("");
     setSubCategory("");
@@ -908,22 +906,7 @@ export function NewBookingDialog({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label>Add-ons</Label>
-                <div className="flex flex-wrap gap-2">
-                  {YACHT_ADD_ONS.map((addOn) => (
-                    <Button
-                      key={addOn}
-                      type="button"
-                      size="sm"
-                      variant={addOns.includes(addOn) ? "default" : "outline"}
-                      onClick={() => toggleAddOn(addOn)}
-                    >
-                      {addOn}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+              <AddOnsPicker selection={addOns} onChange={setAddOns} products={products} />
             </div>
           )}
 

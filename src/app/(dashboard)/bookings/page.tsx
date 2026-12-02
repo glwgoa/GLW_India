@@ -26,12 +26,13 @@ export default async function BookingsPage() {
       canManageBookings
         ? supabase
             .from("catalog_items")
-            .select("id, name, sale_price, kids_sale_price, category, sub_category, vendor_id, sailing_price, anchorage_price, morning_sailing_price, morning_anchorage_price")
+            .select("id, name, b2b_price, sale_price, kids_sale_price, category, sub_category, vendor_id, sailing_price, anchorage_price, morning_sailing_price, morning_anchorage_price")
             .order("name")
         : Promise.resolve({
             data: [] as {
               id: string;
               name: string;
+              b2b_price: number | null;
               sale_price: number | null;
               kids_sale_price: number | null;
               category: string | null;

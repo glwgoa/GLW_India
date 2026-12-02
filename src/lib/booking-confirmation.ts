@@ -38,6 +38,24 @@ function formatCurrency(value: number | null) {
   return value != null ? `₹${value.toLocaleString("en-IN")}` : "₹0";
 }
 
+/**
+ * "*ADD-ON*" block (with trailing blank line) listing each priced add-on, or an
+ * empty string when the booking has none. Bookings saved before priced add-ons
+ * only have names, which are listed without prices.
+ */
+function addOnConfirmationSection(booking: BookingRow) {
+  const items = booking.add_on_items ?? [];
+  const lines =
+    items.length > 0
+      ? items.map((i) => {
+          const label = i.product_name || i.name;
+          const price = Number(i.sale_price);
+          return price > 0 ? ` - ${label} - ${price.toLocaleString("en-IN")}/-` : ` - ${label}`;
+        })
+      : (booking.add_ons ?? []).map((name) => ` - ${name}`);
+  return lines.length > 0 ? `*ADD-ON*\n${lines.join("\n")}\n\n` : "";
+}
+
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" });
 }
@@ -146,7 +164,7 @@ function yachtConfirmation(booking: BookingRow) {
   if (booking.anchorage_hours != null) durationParts.push(`${booking.anchorage_hours} hour Anchorage`);
   const duration = durationParts.length > 0 ? durationParts.join(" + ") : "—";
 
-  const addOns = booking.add_ons && booking.add_ons.length > 0 ? booking.add_ons.join(", ") : "—";
+  const addOnSection = addOnConfirmationSection(booking);
 
   const reportingTime =
     booking.start_time != null ? formatBookingTime(subtractMinutes(booking.start_time, 15)) : "—";
@@ -175,10 +193,7 @@ Price: ${formatCurrency(salePrice)}
 Advance: ${formatCurrency(booking.advance_amount)}
 Balance Amount: ${formatCurrency(balance)}
 
-Add-Ons
-${addOns}
-
-📍 Reporting Time: ${reportingTime} (15 mins prior to the sailing time)
+${addOnSection}📍 Reporting Time: ${reportingTime} (15 mins prior to the sailing time)
 
 📍 Reporting Location:
 ${reportingLocation}
