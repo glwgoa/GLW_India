@@ -27,6 +27,7 @@ function authorized(request: Request) {
  * CSV feed for Google Ads' scheduled "HTTPS" conversion import.
  * Lists confirmed bookings (advance received, not cancelled) from the last 85 days with a
  * profit above 0. Google dedupes on "Order ID", so repeated fetches are safe.
+ * Filtered to one brand with ?brand=<name> (required).
  * Protected with HTTP basic auth (GOOGLE_ADS_FEED_USER / GOOGLE_ADS_FEED_PASSWORD).
  */
 export async function GET(request: Request) {
@@ -41,11 +42,16 @@ export async function GET(request: Request) {
   if (!url || !key) return NextResponse.json({ error: "Supabase env missing" }, { status: 500 });
   const supabase = createClient(url, key, { auth: { persistSession: false } });
 
+  // One feed per brand (each brand has its own Google Ads account): ?brand=Life on Yachts
+  const brand = new URL(request.url).searchParams.get("brand")?.trim();
+  if (!brand) return NextResponse.json({ error: "brand is required, e.g. ?brand=Life%20on%20Yachts" }, { status: 400 });
+
   const since = new Date(Date.now() - MAX_AGE_DAYS * 86400 * 1000).toISOString();
   const { data, error } = await supabase
     .from("bookings")
     .select("*, item:catalog_items(category)")
     .or("gclid.not.is.null,customer_contact.not.is.null")
+    .eq("brand", brand)
     .gt("advance_amount", 0)
     .not("status", "in", "(cancelled,cancelled_refunded)")
     .gte("created_at", since)
