@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Download, Trash2 } from "lucide-react";
+import { Download, Pencil, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,7 @@ export function GstDocumentsPanel({
   const [documents, setDocuments] = useState<GstDocument[]>(initialDocuments);
   const [typeFilter, setTypeFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<GstDocument | null>(null);
   const canDelete = isPrivileged(profile.role) || isAccountant(profile.role);
 
   async function refresh() {
@@ -148,7 +149,7 @@ export function GstDocumentsPanel({
                 <TableHead>Taxable</TableHead>
                 <TableHead>GST</TableHead>
                 <TableHead>Total</TableHead>
-                <TableHead className="w-20" />
+                <TableHead className="w-28" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -173,6 +174,9 @@ export function GstDocumentsPanel({
                       <Button variant="ghost" size="icon-sm" aria-label="Download PDF" onClick={() => handleDownload(d)}>
                         <Download />
                       </Button>
+                      <Button variant="ghost" size="icon-sm" aria-label="Edit document" onClick={() => setEditing(d)}>
+                        <Pencil />
+                      </Button>
                       {canDelete && (
                         <Button variant="ghost" size="icon-sm" aria-label="Delete document" onClick={() => handleDelete(d)}>
                           <Trash2 className="text-destructive" />
@@ -185,6 +189,16 @@ export function GstDocumentsPanel({
             </TableBody>
           </Table>
         </div>
+      )}
+      {editing && (
+        <NewGstDocumentDialog
+          key={editing.id}
+          profile={profile}
+          documents={documents}
+          onAdded={refresh}
+          editDoc={editing}
+          onEditClose={() => setEditing(null)}
+        />
       )}
     </div>
   );

@@ -69,30 +69,48 @@ export function NewGstDocumentDialog({
   profile,
   documents,
   onAdded,
+  editDoc,
+  onEditClose,
 }: {
   profile: Profile;
   documents: GstDocument[];
   onAdded: () => void | Promise<void>;
+  /** When set, the dialog edits this document (opens immediately; number and type stay fixed). */
+  editDoc?: GstDocument;
+  onEditClose?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openState, setOpen] = useState(false);
+  const open = editDoc ? true : openState;
+  const handleOpenChange = (v: boolean) => (editDoc ? !v && onEditClose?.() : setOpen(v));
   const [submitting, setSubmitting] = useState(false);
   const [bookings, setBookings] = useState<BookingOption[]>([]);
 
-  const [docType, setDocType] = useState<GstDocType>("invoice");
-  const [brand, setBrand] = useState<string>(BRAND_NAMES[0]);
-  const [bookingId, setBookingId] = useState("");
-  const [refDocId, setRefDocId] = useState("");
-  const [docDate, setDocDate] = useState(todayInput());
-  const [customerName, setCustomerName] = useState("");
-  const [customerGstin, setCustomerGstin] = useState("");
-  const [customerAddress, setCustomerAddress] = useState("");
-  const [stateCode, setStateCode] = useState(GST_SELLERS[BRAND_NAMES[0]].stateCode);
-  const [items, setItems] = useState<ItemDraft[]>([newItem()]);
-  const [hsnSac, setHsnSac] = useState(DEFAULT_HSN_SAC);
-  const [inclusive, setInclusive] = useState(true);
-  const [paidAmount, setPaidAmount] = useState("");
-  const [paidDate, setPaidDate] = useState("");
-  const [notes, setNotes] = useState("");
+  const e = editDoc;
+  const [docType, setDocType] = useState<GstDocType>(e?.doc_type ?? "invoice");
+  const [brand, setBrand] = useState<string>(e?.brand ?? BRAND_NAMES[0]);
+  const [bookingId, setBookingId] = useState(e?.booking_id ?? "");
+  const [refDocId, setRefDocId] = useState(e?.ref_document_id ?? "");
+  const [docDate, setDocDate] = useState(e?.doc_date ?? todayInput());
+  const [customerName, setCustomerName] = useState(e?.customer_name ?? "");
+  const [customerGstin, setCustomerGstin] = useState(e?.customer_gstin ?? "");
+  const [customerAddress, setCustomerAddress] = useState(e?.customer_address ?? "");
+  const [stateCode, setStateCode] = useState(e?.customer_state_code ?? GST_SELLERS[BRAND_NAMES[0]].stateCode);
+  // Stored rates are the taxable unit price, so an edit starts with prices that exclude GST.
+  const [items, setItems] = useState<ItemDraft[]>(
+    e
+      ? lineItemsOf(e).map((l) => ({
+          description: l.description,
+          qty: String(l.qty),
+          price: String(l.rate),
+          rate: l.gst_rate,
+        }))
+      : [newItem()],
+  );
+  const [hsnSac, setHsnSac] = useState(e ? (e.hsn_sac ?? "") : DEFAULT_HSN_SAC);
+  const [inclusive, setInclusive] = useState(!e);
+  const [paidAmount, setPaidAmount] = useState(e && e.paid_amount > 0 ? String(e.paid_amount) : "");
+  const [paidDate, setPaidDate] = useState(e?.paid_date ?? "");
+  const [notes, setNotes] = useState(e?.notes ?? "");
 
   // Bookings are only needed to prefill a document, so load them when the dialog first opens.
   useEffect(() => {
@@ -175,10 +193,7 @@ export function NewGstDocumentDialog({
       return;
     }
     setSubmitting(true);
-    const { error } = await createClient()
-      .from("gst_documents")
-      .insert({
-        doc_type: docType,
+    const payload = {
         doc_date: docDate,
         brand,
         booking_id: bookingId || null,
@@ -199,14 +214,23 @@ export function NewGstDocumentDialog({
         paid_amount: paid,
         paid_date: paid > 0 && paidDate ? paidDate : null,
         notes: notes.trim() || null,
-        created_by: profile.id,
-      });
+    };
+    const { error } = editDoc
+      ? await createClient().from("gst_documents").update(payload).eq("id", editDoc.id)
+      : await createClient()
+          .from("gst_documents")
+          .insert({ ...payload, doc_type: docType, created_by: profile.id });
     setSubmitting(false);
     if (error) {
-      toast.error(`Could not create document: ${error.message}`);
+      toast.error(`Could not ${editDoc ? "save" : "create"} document: ${error.message}`);
       return;
     }
-    toast.success(`${GST_DOC_LABEL[docType]} created`);
+    toast.success(`${GST_DOC_LABEL[docType]} ${editDoc ? "updated" : "created"}`);
+    if (editDoc) {
+      onEditClose?.();
+      await onAdded();
+      return;
+    }
     setOpen(false);
     setBookingId("");
     setRefDocId("");
@@ -221,21 +245,27 @@ export function NewGstDocumentDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" />}>
-        <FilePlus2 />
-        New GST document
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      {!editDoc && (
+        <DialogTrigger render={<Button size="sm" />}>
+          <FilePlus2 />
+          New GST document
+        </DialogTrigger>
+      )}
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>New GST document</DialogTitle>
-          <DialogDescription>Create an invoice, proforma invoice, quotation or credit note and download it as a PDF.</DialogDescription>
+          <DialogTitle>{editDoc ? `Edit ${editDoc.doc_number}` : "New GST document"}</DialogTitle>
+          <DialogDescription>
+            {editDoc
+              ? "Change the details and save. The number and document type stay the same."
+              : "Create an invoice, proforma invoice, quotation or credit note and download it as a PDF."}
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="space-y-2">
               <Label>Document</Label>
-              <Select value={docType} onValueChange={(v) => v && setDocType(v as GstDocType)}>
+              <Select value={docType} onValueChange={(v) => v && setDocType(v as GstDocType)} disabled={!!editDoc}>
                 <SelectTrigger>
                   <SelectValue>{(v: string) => GST_DOC_LABEL[v as GstDocType]}</SelectValue>
                 </SelectTrigger>
@@ -504,7 +534,13 @@ export function NewGstDocumentDialog({
         <DialogFooter>
           <Button onClick={handleSubmit} disabled={submitting}>
             {submitting && <Loader2 className="animate-spin" />}
-            {submitting ? "Creating..." : `Create ${GST_DOC_LABEL[docType].toLowerCase()}`}
+            {editDoc
+              ? submitting
+                ? "Saving..."
+                : "Save changes"
+              : submitting
+                ? "Creating..."
+                : `Create ${GST_DOC_LABEL[docType].toLowerCase()}`}
           </Button>
         </DialogFooter>
       </DialogContent>
