@@ -1,0 +1,137 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
+
+/**
+ * POST /api/click-refs, called by the GTM "WhatsApp ref code" tag on the brand websites and by
+ * the lead form on dinnercruise.goacruising.com.
+ * Body (JSON, sent as text/plain to skip the CORS preflight):
+ *   {ref, gclid?, gbraid?, wbraid?, page?, utm_campaign?}
+ *   form leads add: {source: "form", name, phone (E.164), travel_date?, guests?}
+ * Ad-click refs are stored once; repeats are ignored. A form lead needs no click ID and fills in
+ * its details on the ref row (also when the GTM tag created that row first). Returns no data.
+ */
+
+const ALLOWED_ORIGINS = new Set(
+  (process.env.CLICK_REFS_ORIGINS || "https://goacruising.com,https://www.goacruising.com,https://dinnercruise.goacruising.com")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean),
+);
+
+// Per-instance limit; enough to stop a single script hammering the table.
+const WINDOW_MS = 60_000;
+const MAX_PER_WINDOW = 20;
+const hits = new Map<string, { count: number; start: number }>();
+
+function rateLimited(ip: string) {
+  const now = Date.now();
+  if (hits.size > 5000) hits.clear();
+  const h = hits.get(ip);
+  if (!h || now - h.start > WINDOW_MS) {
+    hits.set(ip, { count: 1, start: now });
+    return false;
+  }
+  return ++h.count > MAX_PER_WINDOW;
+}
+
+function cors(origin: string | null) {
+  const headers: Record<string, string> = { Vary: "Origin" };
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Methods"] = "POST, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Content-Type";
+    headers["Access-Control-Max-Age"] = "86400";
+  }
+  return headers;
+}
+
+/** Trimmed string up to `max` characters of a safe charset, or null. */
+function clean(v: unknown, max: number, pattern = /^[A-Za-z0-9_\-.]+$/) {
+  if (typeof v !== "string") return null;
+  const s = v.trim().slice(0, max);
+  return s && pattern.test(s) ? s : null;
+}
+
+export function OPTIONS(request: NextRequest) {
+  return new NextResponse(null, { status: 204, headers: cors(request.headers.get("origin")) });
+}
+
+export async function POST(request: NextRequest) {
+  const origin = request.headers.get("origin");
+  const headers = cors(origin);
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) {
+    return new NextResponse(null, { status: 403, headers });
+  }
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  if (rateLimited(ip)) return new NextResponse(null, { status: 429, headers });
+
+  const raw = await request.text();
+  if (raw.length > 4000) return new NextResponse(null, { status: 413, headers });
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return new NextResponse(null, { status: 400, headers });
+  }
+
+  const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
+  if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
+  const brand = REF_PREFIXES[ref.split("-")[0] as keyof typeof REF_PREFIXES];
+
+  const gclid = clean(body.gclid, 255);
+  const gbraid = clean(body.gbraid, 255);
+  const wbraid = clean(body.wbraid, 255);
+
+  // Form lead: name + phone required; the click IDs are optional (organic visitors fill it too).
+  const isForm = body.source === "form";
+  const phone = isForm ? clean(body.phone, 16, /^\+[1-9]\d{7,14}$/) : null;
+  const name = isForm ? clean(body.name, 80, /^[\p{L}\p{M} .'-]+$/u) : null;
+  if (isForm && (!phone || !name)) return new NextResponse(null, { status: 400, headers });
+  if (!isForm && !gclid && !gbraid && !wbraid) return new NextResponse(null, { status: 400, headers });
+
+  // Page path only (no query string), so nothing personal from the URL is stored.
+  let landingPage: string | null = null;
+  if (typeof body.page === "string") {
+    try {
+      const u = new URL(body.page);
+      landingPage = (u.host + u.pathname).slice(0, 300);
+    } catch {
+      landingPage = null;
+    }
+  }
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return new NextResponse(null, { status: 500, headers });
+  const utmCampaign = clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/);
+  const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
+  const { error } = isForm
+    ? // Update an existing row's details but never blank out click IDs it already has.
+      await table.upsert(
+        {
+          ref,
+          brand,
+          source: "form",
+          name,
+          phone,
+          travel_date: clean(body.travel_date, 10, /^\d{4}-\d{2}-\d{2}$/),
+          guests: clean(body.guests, 20, /^[0-9A-Za-z +\u2013-]+$/),
+          landing_page: landingPage,
+          ...(gclid && { gclid }),
+          ...(gbraid && { gbraid }),
+          ...(wbraid && { wbraid }),
+          ...(utmCampaign && { utm_campaign: utmCampaign }),
+        },
+        { onConflict: "ref" },
+      )
+    : await table.upsert(
+        { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign },
+        { onConflict: "ref", ignoreDuplicates: true },
+      );
+  if (error) {
+    console.error("click-refs: insert failed", error.message);
+    return new NextResponse(null, { status: 500, headers });
+  }
+  return new NextResponse(null, { status: 204, headers });
+}

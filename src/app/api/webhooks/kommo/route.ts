@@ -3,6 +3,7 @@ import { after, NextResponse, type NextRequest } from "next/server";
 import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
 import { kommoFetch, KommoError } from "@/lib/kommo";
+import { findRef } from "@/lib/click-refs";
 
 /**
  * Kommo "lead added / lead status changed" webhook: /api/webhooks/kommo?secret=...
@@ -118,6 +119,35 @@ function leadIdsFromForm(form: URLSearchParams) {
   return { sync: [...sync], remove: [...remove] };
 }
 
+/**
+ * Incoming chat messages from Kommo's form body: message[add][0][text], [entity_type], [entity_id],
+ * [contact_id], [type]. Only incoming messages that contain an ad-click ref code are kept.
+ */
+function refMessagesFromForm(form: URLSearchParams) {
+  const byIndex = new Map<string, Record<string, string>>();
+  for (const [key, value] of form) {
+    const m = key.match(/^message\[add\]\[(\d+)\]\[(\w+)\]$/);
+    if (!m) continue;
+    if (!byIndex.has(m[1])) byIndex.set(m[1], {});
+    byIndex.get(m[1])![m[2]] = value;
+  }
+  const out: { ref: string; leadId: number | null; contactId: number | null }[] = [];
+  for (const msg of byIndex.values()) {
+    if (msg.type && msg.type !== "incoming") continue;
+    const ref = findRef(msg.text);
+    if (!ref) continue;
+    const entityId = Number(msg.entity_id ?? msg.element_id);
+    const isLead = (msg.entity_type ?? msg.element_type) === "lead" || msg.element_type === "2";
+    const contactId = Number(msg.contact_id);
+    out.push({
+      ref,
+      leadId: isLead && entityId > 0 ? entityId : null,
+      contactId: contactId > 0 ? contactId : null,
+    });
+  }
+  return out;
+}
+
 function fieldValue(
   fields: KommoCustomField[] | null | undefined,
   ...names: string[]
@@ -200,14 +230,17 @@ function leadRow(
   lead: KommoLead,
   contact: KommoContact | null,
   sourceName: string | null,
+  click: ClickRef | null = null,
 ) {
   const fields = lead.custom_fields_values;
   const phone = fieldValue(contact?.custom_fields_values, "PHONE");
   const utmSource = fieldValue(fields, "UTM_SOURCE");
   const utmMedium = fieldValue(fields, "UTM_MEDIUM");
   const utmCampaign = fieldValue(fields, "UTM_CAMPAIGN");
-  const gclid = fieldValue(fields, "GCLID");
-  const refCode = fieldValue(fields, "REF_CODE", "Ref code", "Reference code");
+  // A matched website ref code fills the gclid when Kommo's own GCLID field is empty.
+  const gclid = fieldValue(fields, "GCLID") ?? click?.gclid ?? null;
+  const refCode =
+    fieldValue(fields, "REF_CODE", "Ref code", "Reference code") ?? click?.ref ?? null;
   const tags = (lead._embedded?.tags ?? []).map((t) => t.name);
   const channel = [sourceName, lead._embedded?.source?.name, lead.name, ...tags]
     .filter(Boolean)
@@ -243,6 +276,109 @@ function leadRow(
       : null,
     updated_at: new Date().toISOString(),
   };
+}
+
+type ClickRef = { ref: string; gclid: string | null; kommo_lead_id: number | null };
+
+/** A ref code staff pasted into the lead (name, a REF_CODE field or any other field value). */
+function refFromLead(lead: KommoLead) {
+  const texts = [
+    lead.name,
+    ...(lead.custom_fields_values ?? []).flatMap((f) =>
+      (f.values ?? []).map((v) => (v.value == null ? null : String(v.value))),
+    ),
+  ];
+  for (const t of texts) {
+    const ref = findRef(t);
+    if (ref) return ref;
+  }
+  return null;
+}
+
+/**
+ * The website click for a lead: by a ref code found on the lead, else one already linked to it
+ * (from its first WhatsApp message). Links the ref to the lead the first time it is seen.
+ */
+async function clickForLead(env: KommoEnv, lead: KommoLead): Promise<ClickRef | null> {
+  const supabase = serviceClient(env);
+  const ref = refFromLead(lead);
+  const { data, error } = ref
+    ? await supabase.from("click_refs").select("ref, gclid, kommo_lead_id").eq("ref", ref).maybeSingle()
+    : await supabase
+        .from("click_refs")
+        .select("ref, gclid, kommo_lead_id")
+        .eq("kommo_lead_id", lead.id)
+        .order("matched_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+  if (error) {
+    console.error(`Kommo webhook: click_refs lookup for lead ${lead.id} failed`, error.message);
+    return null;
+  }
+  if (data && data.kommo_lead_id == null) await linkRef(env, data.ref, lead.id);
+  return data;
+}
+
+/** Record that `ref` belongs to `leadId`. First lead wins; later matches are ignored. */
+async function linkRef(env: KommoEnv, ref: string, leadId: number) {
+  const { error } = await serviceClient(env)
+    .from("click_refs")
+    .update({ kommo_lead_id: leadId, matched_at: new Date().toISOString() })
+    .eq("ref", ref)
+    .is("kommo_lead_id", null);
+  if (error) console.error(`Kommo webhook: linking ${ref} to lead ${leadId} failed`, error.message);
+}
+
+/**
+ * Write the click's gclid into the lead's GCLID field in Kommo (KOMMO_GCLID_FIELD_ID, default 579936)
+ * and leave a note, so staff see the ad click in Kommo too. Only when the field is still empty.
+ */
+async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
+  if (!click.gclid || fieldValue(lead.custom_fields_values, "GCLID")) return;
+  const fieldId = Number(process.env.KOMMO_GCLID_FIELD_ID || 579936);
+  try {
+    await kommoFetch(env.subdomain, env.token, `/leads/${lead.id}`, {
+      method: "PATCH",
+      body: { custom_fields_values: [{ field_id: fieldId, values: [{ value: click.gclid }] }] },
+    });
+    await kommoFetch(env.subdomain, env.token, `/leads/${lead.id}/notes`, {
+      method: "POST",
+      body: [
+        {
+          note_type: "common",
+          params: { text: `Google Ads click matched from website (ref ${click.ref}). GCLID saved.` },
+        },
+      ],
+    });
+  } catch (e) {
+    console.error(
+      `Kommo webhook: writing GCLID to lead ${lead.id} failed`,
+      e instanceof Error ? e.message : e,
+    );
+  }
+}
+
+/** A chat message carried a ref code: link it to the lead, then re-sync that lead. */
+async function handleRefMessage(msg: { ref: string; leadId: number | null; contactId: number | null }) {
+  const env = kommoEnv();
+  if (!env) return;
+  let leadId = msg.leadId;
+  if (!leadId && msg.contactId) {
+    // Message filed on the contact: use the contact's newest lead.
+    const contact = await kommoGet<{ _embedded?: { leads?: { id: number }[] } }>(
+      env.subdomain,
+      env.token,
+      `/contacts/${msg.contactId}?with=leads`,
+    );
+    const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
+    leadId = ids.length ? Math.max(...ids) : null;
+  }
+  if (!leadId) {
+    console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
+    return;
+  }
+  await linkRef(env, msg.ref, leadId);
+  await syncLead(leadId);
 }
 
 /** Remove a lead deleted in Kommo. Linked bookings keep their data; their kommo_lead_id becomes null. */
@@ -287,10 +423,12 @@ async function syncLead(leadId: number) {
       )
     : null;
   const sourceName = await sourceLookup(env)(lead.source_id);
+  const click = await clickForLead(env, lead);
+  if (click) await writeGclidToKommo(env, lead, click);
 
   const { error } = await serviceClient(env)
     .from("kommo_leads")
-    .upsert(leadRow(lead, contact, sourceName), {
+    .upsert(leadRow(lead, contact, sourceName, click), {
       onConflict: "kommo_lead_id",
     });
   if (error)
@@ -349,6 +487,19 @@ async function backfillLeads(fromDate: string) {
       for (const c of batch?._embedded?.contacts ?? []) contacts.set(c.id, c);
     }
 
+    // Keep gclids already matched from website ref codes.
+    const clicks = new Map<number, ClickRef>();
+    if (leads.length) {
+      const { data } = await supabase
+        .from("click_refs")
+        .select("ref, gclid, kommo_lead_id")
+        .in(
+          "kommo_lead_id",
+          leads.map((l) => l.id),
+        );
+      for (const c of data ?? []) if (c.kommo_lead_id) clicks.set(c.kommo_lead_id, c);
+    }
+
     const rows = await Promise.all(
       leads.map(async (lead) => {
         const id = mainContactId(lead);
@@ -356,6 +507,7 @@ async function backfillLeads(fromDate: string) {
           lead,
           id ? (contacts.get(id) ?? null) : null,
           await sourceName(lead.source_id),
+          clicks.get(lead.id) ?? null,
         );
       }),
     );
@@ -389,6 +541,7 @@ export async function POST(request: NextRequest) {
   const contentType = request.headers.get("content-type") ?? "";
   let leadIds: number[] = [];
   let deletedIds: number[] = [];
+  let refMessages: ReturnType<typeof refMessagesFromForm> = [];
   if (contentType.includes("application/json")) {
     // Manual tests: {"lead_id": 123} or {"lead_ids": [1, 2]}
     try {
@@ -426,9 +579,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Bad JSON" }, { status: 400 });
     }
   } else {
-    ({ sync: leadIds, remove: deletedIds } = leadIdsFromForm(
-      new URLSearchParams(body),
-    ));
+    const form = new URLSearchParams(body);
+    ({ sync: leadIds, remove: deletedIds } = leadIdsFromForm(form));
+    refMessages = refMessagesFromForm(form);
   }
 
   after(async () => {
@@ -438,6 +591,16 @@ export async function POST(request: NextRequest) {
       } catch (e) {
         console.error(
           `Kommo webhook: deleting lead ${id} failed`,
+          e instanceof Error ? e.message : e,
+        );
+      }
+    }
+    for (const msg of refMessages) {
+      try {
+        await handleRefMessage(msg);
+      } catch (e) {
+        console.error(
+          `Kommo webhook: ref ${msg.ref} failed`,
           e instanceof Error ? e.message : e,
         );
       }
@@ -458,5 +621,6 @@ export async function POST(request: NextRequest) {
     ok: true,
     leads: leadIds.length,
     deleted: deletedIds.length,
+    refs: refMessages.length,
   });
 }

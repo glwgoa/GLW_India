@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const AUTH_ROUTES = ["/login"];
 // Called by outside services (no login); each route checks its own secret.
-const PUBLIC_ROUTES = ["/auth/confirm", "/api/webhooks/", "/api/cron/", "/api/google-ads/conversions/"];
+const PUBLIC_ROUTES = ["/auth/confirm", "/api/webhooks/", "/api/cron/", "/api/google-ads/conversions/", "/api/click-refs"];
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
