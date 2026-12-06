@@ -66,13 +66,13 @@ export function isGoogleAdsConfigured() {
 
 const b64 = (v: object | Buffer) => Buffer.from(v instanceof Buffer ? v : JSON.stringify(v)).toString("base64url");
 
-async function accessToken(e: Creds): Promise<string> {
+async function accessToken(e: Creds, scope = "https://www.googleapis.com/auth/adwords"): Promise<string> {
   let params: URLSearchParams;
   if (e.serviceAccount) {
     const now = Math.floor(Date.now() / 1000);
     const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({
       iss: e.serviceAccount.email,
-      scope: "https://www.googleapis.com/auth/adwords",
+      scope,
       aud: "https://oauth2.googleapis.com/token",
       iat: now,
       exp: now + 3600,
@@ -223,41 +223,86 @@ export function adsDateTime(d: Date) {
   return `${ist.slice(0, 10)} ${ist.slice(11, 19)}+05:30`;
 }
 
+/** Google's answer for one conversion in a batch upload. */
+export type UploadOutcome = { ok: true } | { ok: false; message: string };
+
+const DATA_MANAGER = "https://datamanager.googleapis.com/v1";
+
+type FieldViolation = { field?: string; description?: string };
+
 /**
- * Uploads one offline click conversion. Resolves to null on success, or to
- * Google's rejection message (bad/expired gclid, duplicate, ...). Throws on
- * network or auth problems so the caller can retry later.
- * Needs GOOGLE_ADS_CONVERSION_ACTION_ID; GOOGLE_ADS_CONVERSION_CUSTOMER_ID
- * is the client account that owns the action (defaults to the main account).
+ * Uploads offline click conversions to one account's conversion action through the
+ * Data Manager API (Google no longer lets new integrations use the Ads API's
+ * uploadClickConversions). Returns one outcome per input, in order. "ok" means Google
+ * accepted the event; matching to a click happens later on Google's side. Google uses
+ * the Order ID (transactionId) to dedupe within the conversion action.
+ * Events Google rejects up front are reported and the rest are resent once.
+ * Throws on network or auth problems so callers can retry.
  */
-export async function uploadClickConversion(c: ClickConversion): Promise<string | null> {
+export async function uploadClickConversions(
+  customerId: string,
+  actionId: string,
+  items: ClickConversion[],
+  opts: { validateOnly?: boolean } = {},
+): Promise<UploadOutcome[]> {
   const e = env();
-  const actionId = process.env.GOOGLE_ADS_CONVERSION_ACTION_ID;
-  if (!e || !actionId) throw new Error("Google Ads conversion upload is not configured.");
-  const customerId = process.env.GOOGLE_ADS_CONVERSION_CUSTOMER_ID ?? e.customerId;
-  const e164 = toE164(c.phone);
-  if (!c.gclid && !e164) return "No gclid and no usable phone number to match on.";
-  const json = await call(
-    ":uploadClickConversions",
-    {
-      conversions: [
-        {
-          ...(c.gclid ? { gclid: c.gclid } : {}),
-          ...(e164
-            ? { userIdentifiers: [{ hashedPhoneNumber: createHash("sha256").update(e164).digest("hex") }] }
-            : {}),
-          conversionAction: `customers/${customerId}/conversionActions/${actionId}`,
-          conversionDateTime: adsDateTime(c.at),
-          conversionValue: Math.round(c.value * 100) / 100,
-          currencyCode: "INR",
-          orderId: c.orderId,
-        },
-      ],
-      partialFailure: true,
-      validateOnly: false,
-    },
-    customerId,
-  );
-  const failure = json.partialFailureError?.message as string | undefined;
-  return failure ?? null;
+  if (!e) throw new Error("Google Ads is not connected yet.");
+  const outcomes: UploadOutcome[] = items.map(() => ({ ok: true }));
+  let pending = items.map((_, i) => i);
+  const token = await accessToken(e, "https://www.googleapis.com/auth/datamanager");
+
+  for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
+    const res = await fetch(`${DATA_MANAGER}/events:ingest`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        destinations: [
+          {
+            operatingAccount: { accountType: "GOOGLE_ADS", accountId: customerId },
+            ...(e.loginCustomerId ? { loginAccount: { accountType: "GOOGLE_ADS", accountId: e.loginCustomerId } } : {}),
+            productDestinationId: actionId,
+          },
+        ],
+        encoding: "HEX",
+        events: pending.map((i) => {
+          const c = items[i];
+          const e164 = toE164(c.phone);
+          return {
+            ...(c.gclid ? { adIdentifiers: { gclid: c.gclid } } : {}),
+            ...(e164
+              ? { userData: { userIdentifiers: [{ phoneNumber: createHash("sha256").update(e164).digest("hex") }] } }
+              : {}),
+            eventTimestamp: c.at.toISOString(),
+            transactionId: c.orderId,
+            conversionValue: Math.round(c.value * 100) / 100,
+            currency: "INR",
+            eventSource: "OTHER",
+          };
+        }),
+        validateOnly: !!opts.validateOnly,
+      }),
+      cache: "no-store",
+    });
+    if (res.ok) return outcomes;
+    const json = await res.json().catch(() => ({}));
+    const message: string = json?.error?.message ?? `Data Manager request failed (${res.status}).`;
+    if (res.status !== 400) throw new Error(message);
+    // Bad events are named as events[N].field; drop them and resend the rest.
+    const violations: FieldViolation[] = (json?.error?.details ?? []).flatMap(
+      (d: { fieldViolations?: FieldViolation[] }) => d.fieldViolations ?? [],
+    );
+    const bad = new Map<number, string>();
+    for (const v of violations) {
+      const m = v.field?.match(/^events\[(\d+)\]/);
+      if (m && pending[Number(m[1])] != null) bad.set(pending[Number(m[1])], `${v.field}: ${v.description ?? message}`);
+    }
+    if (bad.size === 0) {
+      for (const i of pending) outcomes[i] = { ok: false, message };
+      return outcomes;
+    }
+    for (const [i, msg] of bad) outcomes[i] = { ok: false, message: msg };
+    pending = pending.filter((i) => !bad.has(i));
+  }
+  for (const i of pending) outcomes[i] = { ok: false, message: "Rejected again after removing invalid events." };
+  return outcomes;
 }

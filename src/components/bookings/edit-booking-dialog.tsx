@@ -6,6 +6,7 @@ import { AddOnsPicker, buildAddOnItems, selectionFromBooking, type AddOnSelectio
 import { toast } from "sonner";
 import { Loader2, Pencil } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { pushBookingConversions } from "@/lib/actions/ads-conversions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -261,6 +262,7 @@ export function EditBookingDialog({
     }
 
     toast.success("Booking updated");
+    void pushBookingConversions().catch(() => {}); // send to Google Ads now; the daily feed is the fallback
     setOpen(false);
     await onSaved();
   }

@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { pushBookingConversions } from "@/lib/actions/ads-conversions";
 import { EditBookingDialog } from "./edit-booking-dialog";
 import { BookingDetailDialog } from "./booking-detail-dialog";
 import {
@@ -72,6 +73,7 @@ export function BookingsTable({
     );
     flash(id);
     toast.success("Booking updated");
+    void pushBookingConversions().catch(() => {}); // send to Google Ads now; the daily feed is the fallback
   }
 
   async function deleteBooking(booking: BookingRow) {
