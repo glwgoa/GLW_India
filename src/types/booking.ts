@@ -46,7 +46,6 @@ export type BookingRow = {
   status: BookingStatus;
   booking_date: string;
   enquiry_date: string | null;
-  booked_date: string | null;
   start_time: string | null;
   end_time: string | null;
   sailing_hours: number | null;
