@@ -1,4 +1,4 @@
-import { GST_SELLERS, INVOICE_TERMS, PAYMENT_INSTRUCTIONS } from "@/lib/gst-config";
+import { INVOICE_TERMS, sellerFor } from "@/lib/gst-config";
 import { formatInr } from "@/lib/gst";
 import type { GstDocument, GstLineItem } from "@/types/gst-document";
 
@@ -50,7 +50,7 @@ export async function downloadGstPdf(
     withSignature ? fetchBase64("/invoice/signature.png") : Promise.resolve(null),
   ]);
 
-  const seller = GST_SELLERS[doc.brand] ?? GST_SELLERS["Waterz Goa"];
+  const seller = sellerFor(doc);
   const pdf = new jsPDF({ unit: "mm", format: "a4" });
   // Roboto has the rupee glyph; the built-in PDF fonts do not.
   pdf.addFileToVFS("Roboto-Regular.ttf", regular);
@@ -103,7 +103,9 @@ export async function downloadGstPdf(
   const metaRows: [string, string][] = [
     ["Invoice No", doc.doc_number],
     ["Invoice Date", dmy(doc.doc_date)],
-    ...(refNumber ? ([["Against Invoice", refNumber]] as [string, string][]) : []),
+    ...(refNumber
+      ? ([[doc.doc_type === "invoice" ? "Against Proforma" : "Against Invoice", refNumber]] as [string, string][])
+      : []),
   ];
   if (doc.doc_type !== "invoice") {
     metaRows[0][0] =
@@ -112,8 +114,10 @@ export async function downloadGstPdf(
   }
   font("bold", 9.5);
   metaRows.forEach(([k], i) => pdf.text(`${k} :`, metaX, y + i * 5.5));
+  // Values start after the widest label, so a longer label never runs into its value
+  const valX = metaX + Math.max(27, ...metaRows.map(([k]) => pdf.getTextWidth(`${k} :`) + 2));
   font("normal", 9.5);
-  metaRows.forEach(([, v], i) => pdf.text(v, metaX + 27, y + i * 5.5));
+  metaRows.forEach(([, v], i) => pdf.text(v, valX, y + i * 5.5));
 
   y += 5.5 + Math.max(billLines.length * 4.6, metaRows.length * 5.5) + 4;
 
@@ -218,13 +222,13 @@ export async function downloadGstPdf(
 
   // Left column: payment instructions beside the totals, then notes
   let ly = totalsBottom;
-  if (showTerms) {
+  if (showTerms && seller.bankLines.length > 0) {
     let py = totalsTop + 4;
     font("bold", 10);
     pdf.setTextColor(0);
     pdf.text("Payment Instructions", left, py);
     py += 6;
-    PAYMENT_INSTRUCTIONS.forEach((line, i) => {
+    seller.bankLines.forEach((line, i) => {
       font("normal", 9.5);
       pdf.setTextColor(...(i === 0 ? GREY : ([0, 0, 0] as [number, number, number])));
       pdf.text(line, left, py);

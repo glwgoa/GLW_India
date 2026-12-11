@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Download, Pencil, Trash2 } from "lucide-react";
+import { Download, FileCheck2, Pencil, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,9 @@ export function GstDocumentsPanel({
   const [documents, setDocuments] = useState<GstDocument[]>(initialDocuments);
   const [typeFilter, setTypeFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [converting, setConverting] = useState<string | null>(null);
   const [editing, setEditing] = useState<GstDocument | null>(null);
   const canDelete = isPrivileged(profile.role) || isAccountant(profile.role);
 
@@ -46,9 +49,18 @@ export function GstDocumentsPanel({
     return documents.filter(
       (d) =>
         (!typeFilter || d.doc_type === typeFilter) &&
+        (!fromDate || d.doc_date >= fromDate) &&
+        (!toDate || d.doc_date <= toDate) &&
         (!q || `${d.doc_number} ${d.customer_name} ${d.description}`.toLowerCase().includes(q)),
     );
-  }, [documents, typeFilter, search]);
+  }, [documents, typeFilter, search, fromDate, toDate]);
+
+  // Proforma id -> the invoice made from it, so a proforma is converted only once
+  const invoiceForProforma = useMemo(() => {
+    const map = new Map<string, GstDocument>();
+    for (const d of documents) if (d.doc_type === "invoice" && d.ref_document_id) map.set(d.ref_document_id, d);
+    return map;
+  }, [documents]);
 
   const [withSignature, setWithSignature] = useState(false);
 
@@ -58,6 +70,53 @@ export function GstDocumentsPanel({
       await downloadGstPdf(doc, ref?.doc_number, withSignature);
     } catch (e) {
       toast.error(`Could not create the PDF: ${e instanceof Error ? e.message : "unknown error"}`);
+    }
+  }
+
+  async function handleConvert(proforma: GstDocument) {
+    if (invoiceForProforma.has(proforma.id)) return;
+    if (!window.confirm(`Create a tax invoice from ${proforma.doc_number}? The proforma stays as it is.`)) return;
+    setConverting(proforma.id);
+    const { data, error } = await createClient()
+      .from("gst_documents")
+      .insert({
+        doc_type: "invoice",
+        doc_date: new Date().toLocaleDateString("en-CA"),
+        brand: proforma.brand,
+        booking_id: proforma.booking_id,
+        ref_document_id: proforma.id,
+        customer_name: proforma.customer_name,
+        customer_gstin: proforma.customer_gstin,
+        customer_address: proforma.customer_address,
+        customer_state_code: proforma.customer_state_code,
+        description: proforma.description,
+        hsn_sac: proforma.hsn_sac,
+        taxable_value: proforma.taxable_value,
+        gst_rate: proforma.gst_rate,
+        cgst: proforma.cgst,
+        sgst: proforma.sgst,
+        igst: proforma.igst,
+        total: proforma.total,
+        line_items: proforma.line_items,
+        paid_amount: 0,
+        paid_date: null,
+        notes: proforma.notes,
+        created_by: profile.id,
+      })
+      .select()
+      .single();
+    setConverting(null);
+    if (error || !data) {
+      toast.error(`Could not create the invoice: ${error?.message ?? "unknown error"}`);
+      return;
+    }
+    const invoice = data as GstDocument;
+    toast.success(`Invoice ${invoice.doc_number} created`);
+    await refresh();
+    try {
+      await downloadGstPdf(invoice, proforma.doc_number, withSignature);
+    } catch (e) {
+      toast.error(`Invoice saved, but the PDF failed: ${e instanceof Error ? e.message : "unknown error"}`);
     }
   }
 
@@ -103,13 +162,27 @@ export function GstDocumentsPanel({
               </SelectContent>
             </Select>
           </div>
-          {(typeFilter || search) && (
+          <div className="space-y-1.5">
+            <Label htmlFor="gst-from" className="text-xs text-muted-foreground">
+              From
+            </Label>
+            <Input id="gst-from" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-40" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="gst-to" className="text-xs text-muted-foreground">
+              To
+            </Label>
+            <Input id="gst-to" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="w-40" />
+          </div>
+          {(typeFilter || search || fromDate || toDate) && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setTypeFilter("");
                 setSearch("");
+                setFromDate("");
+                setToDate("");
               }}
             >
               Clear
@@ -170,7 +243,23 @@ export function GstDocumentsPanel({
                     {d.doc_type === "credit_note" ? "-" : ""}₹{formatInr(d.total)}
                   </TableCell>
                   <TableCell>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center justify-end gap-1">
+                      {d.doc_type === "proforma" &&
+                        (invoiceForProforma.has(d.id) ? (
+                          <span className="whitespace-nowrap px-2 text-xs text-muted-foreground">
+                            Converted → {invoiceForProforma.get(d.id)!.doc_number}
+                          </span>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={converting === d.id}
+                            onClick={() => handleConvert(d)}
+                          >
+                            <FileCheck2 />
+                            {converting === d.id ? "Converting..." : "Convert to invoice"}
+                          </Button>
+                        ))}
                       <Button variant="ghost" size="icon-sm" aria-label="Download PDF" onClick={() => handleDownload(d)}>
                         <Download />
                       </Button>

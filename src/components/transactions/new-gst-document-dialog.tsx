@@ -18,7 +18,6 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BRAND_NAMES } from "@/lib/brands";
 import { effectiveSalePrice } from "@/lib/booking-pricing";
 import { computeGst, formatInr } from "@/lib/gst";
 import { lineItemsOf } from "@/lib/gst-pdf";
@@ -27,8 +26,9 @@ import {
   DEFAULT_HSN_SAC,
   GST_DOC_LABEL,
   GST_RATES,
-  GST_SELLERS,
   INDIAN_STATES,
+  INVOICE_BRANDS,
+  MRR_SELLER,
 } from "@/lib/gst-config";
 import { Plus, Trash2 } from "lucide-react";
 import type { BookingRow } from "@/types/booking";
@@ -87,14 +87,14 @@ export function NewGstDocumentDialog({
 
   const e = editDoc;
   const [docType, setDocType] = useState<GstDocType>(e?.doc_type ?? "invoice");
-  const [brand, setBrand] = useState<string>(e?.brand ?? BRAND_NAMES[0]);
+  const [brand, setBrand] = useState<string>(e?.brand ?? INVOICE_BRANDS[0]);
   const [bookingId, setBookingId] = useState(e?.booking_id ?? "");
   const [refDocId, setRefDocId] = useState(e?.ref_document_id ?? "");
   const [docDate, setDocDate] = useState(e?.doc_date ?? todayInput());
   const [customerName, setCustomerName] = useState(e?.customer_name ?? "");
   const [customerGstin, setCustomerGstin] = useState(e?.customer_gstin ?? "");
   const [customerAddress, setCustomerAddress] = useState(e?.customer_address ?? "");
-  const [stateCode, setStateCode] = useState(e?.customer_state_code ?? GST_SELLERS[BRAND_NAMES[0]].stateCode);
+  const [stateCode, setStateCode] = useState(e?.customer_state_code ?? MRR_SELLER.stateCode);
   // Stored rates are the taxable unit price, so an edit starts with prices that exclude GST.
   const [items, setItems] = useState<ItemDraft[]>(
     e
@@ -126,7 +126,8 @@ export function NewGstDocumentDialog({
   }, [open, bookings.length]);
 
   const invoices = useMemo(() => documents.filter((d) => d.doc_type === "invoice"), [documents]);
-  const sellerStateCode = GST_SELLERS[brand]?.stateCode ?? "30";
+  // Only GST documents compare states, and those are always issued by MRR.
+  const sellerStateCode = MRR_SELLER.stateCode;
   const gst = useMemo(
     () => buildDocument(items, inclusive, stateCode === sellerStateCode),
     [items, inclusive, stateCode, sellerStateCode],
@@ -139,7 +140,7 @@ export function NewGstDocumentDialog({
     const b = bookings.find((x) => x.id === id);
     if (!b) return;
     setCustomerName(b.customer_name);
-    if (b.brand && (BRAND_NAMES as readonly string[]).includes(b.brand)) setBrand(b.brand);
+    if (b.brand && (INVOICE_BRANDS as readonly string[]).includes(b.brand)) setBrand(b.brand);
     // Only item.category is read by the pricing helper, and that is part of what we selected.
     const price = effectiveSalePrice(b as unknown as BookingRow);
     setItems([
@@ -197,7 +198,8 @@ export function NewGstDocumentDialog({
         doc_date: docDate,
         brand,
         booking_id: bookingId || null,
-        ref_document_id: docType === "credit_note" ? refDocId : null,
+        // Credit notes point at an invoice; an invoice converted from a proforma keeps its proforma link
+        ref_document_id: docType === "credit_note" ? refDocId : docType === "invoice" ? (e?.ref_document_id ?? null) : null,
         customer_name: customerName.trim(),
         customer_gstin: customerGstin.trim().toUpperCase() || null,
         customer_address: customerAddress.trim() || null,
@@ -285,7 +287,7 @@ export function NewGstDocumentDialog({
                   <SelectValue>{(v: string) => v}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {BRAND_NAMES.map((b) => (
+                  {INVOICE_BRANDS.map((b) => (
                     <SelectItem key={b} value={b}>
                       {b}
                     </SelectItem>

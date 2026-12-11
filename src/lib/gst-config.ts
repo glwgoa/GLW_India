@@ -1,8 +1,9 @@
 import type { GstDocType } from "@/types/gst-document";
 
 /**
- * Seller details printed on every GST document, per brand.
- * TODO: replace the placeholders with each brand's real GSTIN, legal name and address.
+ * Seller details printed on GST documents.
+ * A document that carries GST is issued by MRR (the GST-registered entity).
+ * A document without GST is issued in the brand's own name, with its own bank account.
  */
 export type GstSeller = {
   legalName: string;
@@ -11,34 +12,67 @@ export type GstSeller = {
   stateCode: string;
   phone: string;
   email: string;
+  /** Printed under "Payment Instructions". Empty hides the section's bank lines. */
+  bankLines: string[];
 };
 
-const MRR: GstSeller = {
+function bank(name: string, accNo: string, ifsc: string, bankName: string, branch: string, type?: string) {
+  return [
+    "Send to bank",
+    `A/c Name - ${name}`,
+    `A/c No - ${accNo}`,
+    ...(type ? [`A/c Type - ${type}`] : []),
+    `IFSC Code - ${ifsc}`,
+    `Bank - ${bankName}`,
+    `Branch - ${branch}`,
+  ];
+}
+
+export const MRR_SELLER: GstSeller = {
   legalName: "MRR Technology Solutions PvtLtd",
   gstin: "29AAMCM8868P1Z3",
   address: "#3/60, Pinto Compound Kannur Post, Mangalore - 575007",
   stateCode: "29", // Karnataka
   phone: "",
   email: "info@waterz.in",
+  bankLines: bank("MRR Technology Solutions Pvt Ltd", "44302676536", "SBIN0040149", "STATE BANK OF INDIA", "MANGALORE"),
 };
 
-// All brands invoice under the same legal entity.
-export const GST_SELLERS: Record<string, GstSeller> = {
-  "Waterz Goa": MRR,
-  GoaCruising: MRR,
-  "Life on Yachts": MRR,
-  "Cruise Goa": MRR,
+// TODO: addresses and emails for the non-GST brands, and Cruise Goa's bank account.
+function nonGst(legalName: string, bankLines: string[]): GstSeller {
+  return { legalName, gstin: "", address: "", stateCode: "30", phone: "", email: "", bankLines };
+}
+
+/** Brands that can issue documents. GoWaterz bills here but is not a booking brand. */
+export const INVOICE_BRANDS = ["Waterz Goa", "GoaCruising", "Life on Yachts", "Cruise Goa", "GoWaterz"] as const;
+
+/** Each brand's own (non-GST) seller details. */
+export const BRAND_SELLERS: Record<string, GstSeller> = {
+  "Waterz Goa": nonGst("WATERZ", bank("WATERZ", "13520200007898", "FDRL0001352", "FEDERAL BANK", "PANAJI, GOA", "Current")),
+  "Life on Yachts": nonGst("LIFE ON YACHTS", bank("LIFE ON YACHTS", "13520200008037", "FDRL0001352", "FEDERAL BANK", "PANAJI, GOA")),
+  GoaCruising: nonGst("GOA CRUISING", bank("GOA CRUISING", "13520200008136", "FDRL0001352", "FEDERAL BANK", "PANAJI, GOA")),
+  GoWaterz: nonGst(
+    "GOWATERZ VENTURES PVT LTD",
+    bank("GOWATERZ VENTURES PVT LTD", "147561900000161", "YESB0000233", "YES BANK", "PANAJI, GOA"),
+  ),
+  "Cruise Goa": nonGst("CRUISE GOA", []),
 };
 
-/** Printed under "Payment Instructions" on invoices, proformas and quotations. */
-export const PAYMENT_INSTRUCTIONS = [
-  "Send to bank",
-  "A/c Name - MRR Technology Solutions Pvt Ltd",
-  "A/c No - 44302676536",
-  "IFSC Code - SBIN0040149",
-  "Bank - STATE BANK OF INDIA",
-  "Branch - MANGALORE",
-];
+/** Who issues a document: MRR when it carries GST, otherwise the brand itself. */
+export function sellerFor(doc: {
+  brand: string;
+  gst_rate?: number | null;
+  cgst?: number | null;
+  sgst?: number | null;
+  igst?: number | null;
+  line_items?: { gst_rate: number }[] | null;
+}): GstSeller {
+  const hasGst =
+    (doc.gst_rate ?? 0) > 0 ||
+    (doc.cgst ?? 0) + (doc.sgst ?? 0) + (doc.igst ?? 0) > 0 ||
+    (doc.line_items ?? []).some((l) => l.gst_rate > 0);
+  return hasGst ? MRR_SELLER : (BRAND_SELLERS[doc.brand] ?? MRR_SELLER);
+}
 
 /** Printed under "Terms" on invoices, proformas and quotations. */
 export const INVOICE_TERMS = [
