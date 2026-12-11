@@ -132,7 +132,7 @@ export function BookingsClient({
         b.item?.name ?? "",
         b.transport_type ? (TRANSPORT_LABEL[b.transport_type] ?? b.transport_type) : "",
         formatCsvDate(b.enquiry_date),
-        formatCsvDate(b.booking_date),
+        formatCsvDate(b.booked_date ?? b.booking_date),
         b.vendor?.name ?? "",
         formatCsvDate(b.booking_date),
         b.customer_name,

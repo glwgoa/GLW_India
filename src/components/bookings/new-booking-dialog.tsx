@@ -2,6 +2,7 @@
 
 import { TimeInput } from "@/components/ui/time-input";
 import { useEffect, useRef, useState } from "react";
+import { followBookingDate } from "@/lib/booked-date";
 import { AddOnsPicker, buildAddOnItems, selectionFromBooking, type AddOnSelection } from "@/components/bookings/add-ons-picker";
 import { toast } from "sonner";
 import { Link2, Loader2, Plus, X } from "lucide-react";
@@ -406,6 +407,7 @@ export function NewBookingDialog({
     const kidsPriceRaw = formData.get("kidsPrice") as string;
     const kidsBelow5CountRaw = formData.get("kidsBelow5Count") as string;
     const enquiryDate = (formData.get("enquiryDate") as string) || null;
+    const bookedDate = (formData.get("bookedDate") as string) || date;
     const advanceRaw = formData.get("advanceAmount") as string;
     const transactionId = (formData.get("transactionId") as string) || null;
     const agentName = ((formData.get("agentName") as string) || "").trim() || null;
@@ -483,6 +485,7 @@ export function NewBookingDialog({
       gst_status: gstRateRaw ? gstStatus : null,
       booking_date: new Date(date).toISOString(),
       enquiry_date: enquiryDate,
+      booked_date: bookedDate,
       status: "pending",
       guest_count: guestCountRaw ? Number(guestCountRaw) : null,
       pickup_location: isGoaTrip ? pickupLocation : isDinnerCruise && isPickupDrop ? pickupLocation || null : null,
@@ -815,7 +818,18 @@ export function NewBookingDialog({
             </div>
             <div className="space-y-2">
               <Label htmlFor="bookingDate">Booking date</Label>
-              <Input id="bookingDate" name="bookingDate" type="date" required />
+              <Input
+                id="bookingDate"
+                name="bookingDate"
+                type="date"
+                required
+                onChange={(ev) => followBookingDate(ev.currentTarget)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="bookedDate">Date of booking</Label>
+              <Input id="bookedDate" name="bookedDate" type="date" />
+              <p className="text-xs text-muted-foreground">Fills in from the booking date. Change it if needed.</p>
             </div>
           </div>
 

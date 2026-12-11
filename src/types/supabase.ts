@@ -82,6 +82,7 @@ export type Database = {
           customer_name: string
           end_time: string | null
           enquiry_date: string | null
+          booked_date: string | null
           guest_count: number | null
           id: string
           item_id: string | null
@@ -131,6 +132,7 @@ export type Database = {
           customer_name: string
           end_time?: string | null
           enquiry_date?: string | null
+          booked_date?: string | null
           guest_count?: number | null
           id?: string
           item_id?: string | null
@@ -180,6 +182,7 @@ export type Database = {
           customer_name?: string
           end_time?: string | null
           enquiry_date?: string | null
+          booked_date?: string | null
           guest_count?: number | null
           id?: string
           item_id?: string | null
