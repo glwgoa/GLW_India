@@ -13,8 +13,14 @@ import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
  */
 
 const ALLOWED_ORIGINS = new Set(
-  (process.env.CLICK_REFS_ORIGINS || "https://goacruising.com,https://www.goacruising.com,https://dinnercruise.goacruising.com")
-    .split(",")
+  [
+    "https://goacruising.com",
+    "https://www.goacruising.com",
+    "https://dinnercruise.goacruising.com",
+    "https://lifeonyachts.in",
+    "https://www.lifeonyachts.in",
+    ...(process.env.CLICK_REFS_ORIGINS || "").split(","),
+  ]
     .map((o) => o.trim())
     .filter(Boolean),
 );
