@@ -57,6 +57,8 @@ export type BookingRow = {
   kids_price: number | null;
   /** B2B prices frozen on the booking at creation; catalog price changes never alter them. */
   b2b_price: number | null;
+  /** True when staff typed the yacht B2B price instead of it being computed from rates. */
+  b2b_price_manual: boolean;
   kids_b2b_price: number | null;
   adv_paid_to: string | null;
   pickup_location: string | null;

@@ -89,6 +89,7 @@ export type Database = {
           kids_count: number | null
           kids_price: number | null
           b2b_price: number | null
+          b2b_price_manual: boolean
           kids_b2b_price: number | null
           adv_paid_to: string | null
           pickup_location: string | null
@@ -137,6 +138,7 @@ export type Database = {
           kids_count?: number | null
           kids_price?: number | null
           b2b_price?: number | null
+          b2b_price_manual?: boolean
           kids_b2b_price?: number | null
           adv_paid_to?: string | null
           pickup_location?: string | null
@@ -185,6 +187,7 @@ export type Database = {
           kids_count?: number | null
           kids_price?: number | null
           b2b_price?: number | null
+          b2b_price_manual?: boolean
           kids_b2b_price?: number | null
           adv_paid_to?: string | null
           pickup_location?: string | null

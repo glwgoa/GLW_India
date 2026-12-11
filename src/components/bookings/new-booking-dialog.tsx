@@ -419,6 +419,8 @@ export function NewBookingDialog({
     const kidsCountRaw = formData.get("kidsCount") as string;
     const pickupDropPriceRaw = formData.get("pickupDropPrice") as string;
     const pickupDropGuestCountRaw = formData.get("pickupDropGuestCount") as string;
+    const manualB2bRaw = ((formData.get("yachtB2bPrice") as string) || "").trim();
+    const manualB2b = isYacht && manualB2bRaw ? Number(manualB2bRaw) : null;
 
     let yachtB2b: number | null = null;
     const pkg = isYacht ? parsePackageKey(yachtPackage) : null;
@@ -427,20 +429,28 @@ export function NewBookingDialog({
         toast.error("Select the sailing + anchorage package");
         return;
       }
-      if (!startTime) {
-        toast.error("Set a start time (it decides Evening or Morning rates)");
-        return;
+      if (manualB2b != null) {
+        if (!Number.isFinite(manualB2b) || manualB2b < 0) {
+          toast.error("Enter a valid B2B price, or leave it empty to use the yacht's rates");
+          return;
+        }
+        yachtB2b = manualB2b;
+      } else {
+        if (!startTime) {
+          toast.error("Set a start time (it decides Evening or Morning rates)");
+          return;
+        }
+        const result = computeYachtB2b(
+          products.find((p) => p.id === productId),
+          startTime,
+          pkg,
+        );
+        if ("error" in result) {
+          toast.error(result.error);
+          return;
+        }
+        yachtB2b = result.b2b;
       }
-      const result = computeYachtB2b(
-        products.find((p) => p.id === productId),
-        startTime,
-        pkg,
-      );
-      if ("error" in result) {
-        toast.error(result.error);
-        return;
-      }
-      yachtB2b = result.b2b;
     }
 
     const { error } = await supabase.from("bookings").insert({
@@ -484,6 +494,7 @@ export function NewBookingDialog({
             sailing_hours: pkg?.sailing ?? null,
             anchorage_hours: pkg?.anchorage ?? null,
             b2b_price: yachtB2b,
+            b2b_price_manual: manualB2b != null,
             add_ons: Object.keys(addOns).length > 0 ? Object.keys(addOns) : null,
             add_on_items: Object.keys(addOns).length > 0 ? buildAddOnItems(addOns, products) : null,
           }
@@ -907,6 +918,20 @@ export function NewBookingDialog({
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="yachtB2bPrice">B2B price (optional)</Label>
+                <Input
+                  id="yachtB2bPrice"
+                  name="yachtB2bPrice"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="Leave empty to use the yacht's rates"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Total yacht cost for this booking. Add-on costs are added on top.
+                </p>
               </div>
               <AddOnsPicker selection={addOns} onChange={setAddOns} products={products} />
             </div>

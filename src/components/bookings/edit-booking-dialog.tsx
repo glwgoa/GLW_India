@@ -115,6 +115,9 @@ export function EditBookingDialog({
       : "",
   );
   const [pickupLocation, setPickupLocation] = useState<string>(booking.pickup_location ?? "");
+  const [manualB2b, setManualB2b] = useState<string>(
+    booking.b2b_price_manual && booking.b2b_price != null ? String(booking.b2b_price) : "",
+  );
 
   const selectedProduct = products.find((p) => p.id === productId);
   const isYacht = selectedProduct?.category === YACHT_CATEGORY_NAME;
@@ -188,9 +191,23 @@ export function EditBookingDialog({
     const pickupDropGuestCountRaw = formData.get("pickupDropGuestCount") as string;
 
     const pkg = isYacht ? parsePackageKey(yachtPackage) : null;
+    const typedB2b = isYacht && manualB2b.trim() ? Number(manualB2b) : null;
     let yachtB2b: number | undefined;
-    if (isYacht && pkg && startTime) {
+    if (typedB2b != null) {
+      if (!Number.isFinite(typedB2b) || typedB2b < 0) {
+        toast.error("Enter a valid B2B price, or leave it empty to use the yacht's rates");
+        setSubmitting(false);
+        return;
+      }
+      yachtB2b = typedB2b;
+    } else if (isYacht && booking.b2b_price_manual && !(pkg && startTime)) {
+      toast.error("Set the start time and package so the B2B price can be calculated from the yacht's rates");
+      setSubmitting(false);
+      return;
+    } else if (isYacht && pkg && startTime) {
+      // A typed B2B price that was just cleared must be replaced by the rate-based one.
       const changed =
+        booking.b2b_price_manual ||
         productId !== (booking.item_id ?? "") ||
         startTime !== (booking.start_time ?? "") ||
         pkg.sailing !== booking.sailing_hours ||
@@ -214,6 +231,7 @@ export function EditBookingDialog({
       .from("bookings")
       .update({
         ...(yachtB2b !== undefined ? { b2b_price: yachtB2b } : {}),
+        b2b_price_manual: typedB2b != null,
         customer_name: customerName,
         customer_contact: showContactNumber ? customerContact : null,
         brand: brand || null,
@@ -602,6 +620,25 @@ export function EditBookingDialog({
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="yachtB2bPrice">B2B price (optional)</Label>
+                <Input
+                  id="yachtB2bPrice"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={manualB2b}
+                  onChange={(e) => setManualB2b(e.target.value)}
+                  placeholder={
+                    !booking.b2b_price_manual && booking.b2b_price != null
+                      ? `From yacht rates: ${booking.b2b_price}`
+                      : "Leave empty to use the yacht's rates"
+                  }
+                />
+                <p className="text-xs text-muted-foreground">
+                  Total yacht cost for this booking. Add-on costs are added on top.
+                </p>
               </div>
               <AddOnsPicker selection={addOns} onChange={setAddOns} products={products} />
             </div>
