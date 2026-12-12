@@ -18,14 +18,9 @@ export const GOA_TRIP_PICKUP_LOCATIONS = ["Calangute", "Candolim", "Baga", "Arpo
 
 export const YACHT_ADD_ONS = ["Decor", "Catering", "Dancers", "Drone", "Music", "Bar Setup"] as const;
 
-/** Private Yacht, Dinner Cruise, and Sunset Cruise bookings collect a customer contact number. */
+/** Every booking with a category (cruises, yachts, Goa Trips, water sports…) collects a customer contact number. */
 export function needsCustomerContact(category: string | null | undefined) {
-  return (
-    category === YACHT_CATEGORY_NAME ||
-    category === DINNER_CRUISE_CATEGORY_NAME ||
-    category === SUNSET_CRUISE_CATEGORY_NAME ||
-    category === GOA_TRIP_CATEGORY_NAME
-  );
+  return !!category;
 }
 
 /**

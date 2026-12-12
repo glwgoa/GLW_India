@@ -327,6 +327,14 @@ export function NewBookingDialog({
     setLinkedLead(null);
   }
 
+  // The core categories first, then any other category products are stocked under
+  // (e.g. Beach Water Sports), so every product can be booked.
+  const categoryOptions: string[] = [
+    ...BOOKING_CATEGORIES,
+    ...Array.from(new Set(products.map((p) => p.category).filter((c): c is string => !!c)))
+      .filter((c) => !(BOOKING_CATEGORIES as readonly string[]).includes(c))
+      .sort(),
+  ];
   const isGoaTrip = category === GOA_TRIP_CATEGORY_NAME;
   // Goa Trip sub-categories come from the products stocked under it.
   const goaTripSubCategories = Array.from(
@@ -654,7 +662,7 @@ export function NewBookingDialog({
                 <SelectValue>{(value: string) => value || "Select category"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {BOOKING_CATEGORIES.map((c) => (
+                {categoryOptions.map((c) => (
                   <SelectItem key={c} value={c}>
                     {c}
                   </SelectItem>
