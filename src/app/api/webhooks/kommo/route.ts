@@ -3,7 +3,7 @@ import { after, NextResponse, type NextRequest } from "next/server";
 import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
 import { kommoFetch, KommoError } from "@/lib/kommo";
-import { findRef } from "@/lib/click-refs";
+import { findRef, REF_PREFIXES } from "@/lib/click-refs";
 
 /**
  * Kommo "lead added / lead status changed" webhook: /api/webhooks/kommo?secret=...
@@ -248,8 +248,11 @@ function leadRow(
   const fieldTexts = (fields ?? []).flatMap((f) =>
     (f.values ?? []).map((v) => (v.value == null ? null : String(v.value))),
   );
+  // A website ref code names its brand ("GRC-…" = River Cruise Goa) when the select is empty.
+  const refPrefix = refCode?.split("-")[0] as keyof typeof REF_PREFIXES | undefined;
   const brand =
     brandFromSelect(fields) ??
+    (refPrefix && REF_PREFIXES[refPrefix] ? REF_PREFIXES[refPrefix] : null) ??
     brandFromSource([
       sourceName,
       lead._embedded?.source?.name,

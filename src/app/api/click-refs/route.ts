@@ -19,6 +19,8 @@ const ALLOWED_ORIGINS = new Set(
     "https://dinnercruise.goacruising.com",
     "https://lifeonyachts.in",
     "https://www.lifeonyachts.in",
+    "https://goarivercruise.com",
+    "https://www.goarivercruise.com",
     ...(process.env.CLICK_REFS_ORIGINS || "").split(","),
   ]
     .map((o) => o.trim())
