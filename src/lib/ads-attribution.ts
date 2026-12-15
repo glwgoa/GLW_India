@@ -19,7 +19,7 @@ export const CLICK_COLUMNS = "ref, brand, gclid, kommo_lead_id, gbraid, wbraid, 
 export function canonicalBrand(value: string | null | undefined): string | null {
   if (!value) return null;
   const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const names: Record<string, string> = { goacruising: "Goa Cruising", lifeonyachts: "Life on Yachts", lifeonyachtsgoa: "Life on Yachts", waterzgoa: "Waterz Goa", waterz: "Waterz Goa", rivercruisegoa: "Goa River Cruise", goarivercruise: "Goa River Cruise", cruisegoa: "Cruise Goa" };
+  const names: Record<string, string> = { goacruising: "GoaCruising", lifeonyachts: "Life on Yachts", lifeonyachtsgoa: "Life on Yachts", waterzgoa: "Waterz Goa", waterz: "Waterz Goa", goarivercruise: "Goa River Cruise", cruisegoa: "Cruise Goa" };
   return Object.prototype.hasOwnProperty.call(names, key) ? names[key] : null;
 }
 /** Names must come from a verified ID mapping, never from a guessed keyword. */
