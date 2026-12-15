@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
+import { readAttribution } from "@/lib/ads-attribution";
 
 /**
  * POST /api/click-refs, called by the GTM "WhatsApp ref code" tag on the brand websites and by
@@ -81,6 +82,7 @@ export async function POST(request: NextRequest) {
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(raw);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid payload");
   } catch {
     return new NextResponse(null, { status: 400, headers });
   }
@@ -114,6 +116,7 @@ export async function POST(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return new NextResponse(null, { status: 500, headers });
+  const attribution = readAttribution(body);
   const utmCampaign = clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/);
   const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
   const { error } = isForm
@@ -132,11 +135,12 @@ export async function POST(request: NextRequest) {
           ...(gbraid && { gbraid }),
           ...(wbraid && { wbraid }),
           ...(utmCampaign && { utm_campaign: utmCampaign }),
+          ...attribution,
         },
         { onConflict: "ref" },
       )
     : await table.upsert(
-        { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign },
+        { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign, ...attribution },
         { onConflict: "ref", ignoreDuplicates: true },
       );
   if (error) {
