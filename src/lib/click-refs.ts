@@ -6,6 +6,7 @@ export const REF_PREFIXES = {
   GC: "GoaCruising",
   LOY: "Life on Yachts",
   GRC: "River Cruise Goa",
+  WZ: "Waterz Goa",
 } as const;
 
 const REF_BODY = "[A-HJ-NP-Z2-9]{6}";
