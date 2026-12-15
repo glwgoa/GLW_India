@@ -2,13 +2,26 @@
  * Ad-click ref codes ("GC-4K7Q2X") that the brand websites add to pre-filled WhatsApp messages.
  * Six characters from an alphabet without 0/O/1/I so staff can read them back without mistakes.
  */
-export const REF_PREFIXES = {
+const DEFAULT_PREFIXES: Record<string, string> = {
   GC: "GoaCruising",
   LOY: "Life on Yachts",
-  GRC: "River Cruise Goa",
+  GRC: "Goa River Cruise",
   WZ: "Waterz Goa",
   CG: "Cruise Goa",
-} as const;
+};
+
+/** Additional brands may be registered through server configuration. Existing prefixes cannot be overridden. */
+function configuredPrefixes(): Record<string, string> {
+  const out = { ...DEFAULT_PREFIXES };
+  try {
+    const extra = JSON.parse(process.env.CLICK_REF_BRANDS_JSON || "{}");
+    for (const [prefix, name] of Object.entries(extra ?? {})) {
+      if (/^[A-Z]{2,8}$/.test(prefix) && !Object.prototype.hasOwnProperty.call(out, prefix) && typeof name === "string" && name.trim() && name.length <= 100) out[prefix] = name.trim();
+    }
+  } catch { /* Invalid optional configuration must not break existing brands. */ }
+  return out;
+}
+export const REF_PREFIXES = configuredPrefixes();
 
 const REF_BODY = "[A-HJ-NP-Z2-9]{6}";
 export const REF_PATTERN = new RegExp(`^(${Object.keys(REF_PREFIXES).join("|")})-${REF_BODY}$`);
