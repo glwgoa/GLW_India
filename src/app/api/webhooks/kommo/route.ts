@@ -171,7 +171,12 @@ function present(key: string, value: string | null | undefined) {
   return value ? { [key]: value } : {};
 }
 function compatibleClick(lead: KommoLead, click: ClickRef) {
-  const selected = brandFromSelect(lead.custom_fields_values);
+  const fields = lead.custom_fields_values;
+  const existingGclid = fieldValue(fields, "GCLID") ?? fieldById(fields, Number(process.env.KOMMO_GCLID_FIELD_ID || 579936));
+  if (existingGclid && click.gclid && existingGclid !== click.gclid) return false;
+  const existingRef = fieldById(fields, ADS_FIELDS.ref_code);
+  if (existingRef && existingRef !== click.ref) return false;
+  const selected = brandFromSelect(fields);
   if (!selected) return true;
   return (canonicalBrand(selected) ?? selected.toLowerCase()) === (canonicalBrand(click.brand) ?? click.brand.toLowerCase());
 }
@@ -246,6 +251,7 @@ function leadRow(
   sourceName: string | null,
   click: ClickRef | null = null,
 ) {
+  if (click && !compatibleClick(lead, click)) click = null;
   const fields = lead.custom_fields_values;
   const phone = fieldValue(contact?.custom_fields_values, "PHONE");
   const utmSource = fieldValue(fields, "UTM_SOURCE") ?? click?.utm_source ?? null;
@@ -404,14 +410,14 @@ async function handleRefMessage(msg: { ref: string; leadId: number | null; conta
   if (!env) return;
   let leadId = msg.leadId;
   if (!leadId && msg.contactId) {
-    // Message filed on the contact: use the contact's newest lead.
+    // Contact-only messages are ambiguous when multiple leads exist.
     const contact = await kommoGet<{ _embedded?: { leads?: { id: number }[] } }>(
       env.subdomain,
       env.token,
       `/contacts/${msg.contactId}?with=leads`,
     );
     const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
-    leadId = ids.length ? Math.max(...ids) : null;
+    leadId = ids.length === 1 ? ids[0] : null;
   }
   if (!leadId) {
     console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
