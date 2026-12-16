@@ -173,7 +173,7 @@ function present(key: string, value: string | null | undefined) {
 function compatibleClick(lead: KommoLead, click: ClickRef) {
   const fields = lead.custom_fields_values;
   const existingGclid = fieldValue(fields, "GCLID") ?? fieldById(fields, Number(process.env.KOMMO_GCLID_FIELD_ID || 579936));
-  if (existingGclid && click.gclid && existingGclid !== click.gclid) return false;
+  if (existingGclid && existingGclid !== click.gclid) return false;
   const existingRef = fieldById(fields, ADS_FIELDS.ref_code);
   if (existingRef && existingRef !== click.ref) return false;
   const selected = brandFromSelect(fields);
