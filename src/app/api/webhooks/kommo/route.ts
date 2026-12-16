@@ -271,7 +271,7 @@ function legacyLeadRow(
   const refPrefix = refCode?.split("-")[0] as keyof typeof REF_PREFIXES | undefined;
   const brand =
     brandFromSelect(fields) ??
-    (refPrefix && REF_PREFIXES[refPrefix] ? REF_PREFIXES[refPrefix] : null) ??
+    (refPrefix === "GRC" ? (click?.brand ?? "River Cruise Goa") : refPrefix && REF_PREFIXES[refPrefix] ? REF_PREFIXES[refPrefix] : null) ??
     brandFromSource([
       sourceName,
       lead._embedded?.source?.name,
