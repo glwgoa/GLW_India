@@ -113,8 +113,9 @@ export async function POST(request: NextRequest) {
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
   if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
   const prefix = ref.split("-")[0];
-  if (originPrefix(origin) !== prefix) return new NextResponse(null, { status: 403, headers });
-  const brand = REF_PREFIXES[prefix];
+  if ((prefix === "GC" || originPrefix(origin) === "GC") && originPrefix(origin) !== prefix) return new NextResponse(null, { status: 403, headers });
+  // Preserve existing GRC ownership until its separate migration.
+  const brand = prefix === "GRC" ? "River Cruise Goa" : REF_PREFIXES[prefix];
 
   const gclid = clean(body.gclid, 255);
   const gbraid = clean(body.gbraid, 255);
@@ -144,6 +145,35 @@ export async function POST(request: NextRequest) {
   const attribution = readAttribution(body);
   const utmCampaign = clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/);
   const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
+  // Non-pilot brands retain their existing ingestion behaviour.
+  if (prefix !== "GC") {
+    const { error } = isForm
+      ? // Update an existing row's details but never blank out click IDs it already has.
+        await table.upsert(
+          {
+            ref,
+            brand,
+            source: "form",
+            name,
+            phone,
+            travel_date: clean(body.travel_date, 10, /^\d{4}-\d{2}-\d{2}$/),
+            guests: clean(body.guests, 20, /^[0-9A-Za-z +\u2013-]+$/),
+            landing_page: landingPage,
+            ...(gclid && { gclid }),
+            ...(gbraid && { gbraid }),
+            ...(wbraid && { wbraid }),
+            ...(utmCampaign && { utm_campaign: utmCampaign }),
+          },
+          { onConflict: "ref" },
+        )
+      : await table.upsert(
+          { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign },
+          { onConflict: "ref", ignoreDuplicates: true },
+        );
+  
+    if (error) { console.error("click-refs: legacy insert failed", error.message); return new NextResponse(null, { status: 500, headers }); }
+    return new NextResponse(null, { status: 204, headers });
+  }
   // Insert first, never overwrite an existing reference by upsert.
   const clickFields = { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign, ...attribution };
   const formFields = { source: "form", name, phone,
