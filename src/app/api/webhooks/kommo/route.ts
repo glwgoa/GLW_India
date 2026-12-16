@@ -4,6 +4,7 @@ import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
 import { kommoFetch, KommoError } from "@/lib/kommo";
 import { findRef, REF_PREFIXES } from "@/lib/click-refs";
+import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName } from "@/lib/ads-attribution";
 
 /**
  * Kommo "lead added / lead status changed" webhook: /api/webhooks/kommo?secret=...
@@ -162,6 +163,24 @@ function fieldValue(
   return v == null || v === "" ? null : String(v);
 }
 
+function fieldById(fields: KommoCustomField[] | null | undefined, id: number) {
+  const value = fields?.find(f => f.field_id === id)?.values?.[0]?.value;
+  return value == null || value === "" ? null : String(value);
+}
+function present(key: string, value: string | null | undefined) {
+  return value ? { [key]: value } : {};
+}
+function compatibleClick(lead: KommoLead, click: ClickRef) {
+  const fields = lead.custom_fields_values;
+  const existingGclid = fieldValue(fields, "GCLID") ?? fieldById(fields, Number(process.env.KOMMO_GCLID_FIELD_ID || 579936));
+  if (existingGclid && existingGclid !== click.gclid) return false;
+  const existingRef = fieldById(fields, ADS_FIELDS.ref_code);
+  if (existingRef && existingRef !== click.ref) return false;
+  const selected = brandFromSelect(fields);
+  if (!selected) return true;
+  return (canonicalBrand(selected) ?? selected.toLowerCase()) === (canonicalBrand(click.brand) ?? click.brand.toLowerCase());
+}
+
 async function kommoGet<T>(
   subdomain: string,
   token: string,
@@ -226,7 +245,7 @@ function sourceLookup(env: KommoEnv) {
 }
 
 /** The kommo_leads row for a lead, its main contact and its source name. */
-function leadRow(
+function legacyLeadRow(
   lead: KommoLead,
   contact: KommoContact | null,
   sourceName: string | null,
@@ -252,7 +271,7 @@ function leadRow(
   const refPrefix = refCode?.split("-")[0] as keyof typeof REF_PREFIXES | undefined;
   const brand =
     brandFromSelect(fields) ??
-    (refPrefix && REF_PREFIXES[refPrefix] ? REF_PREFIXES[refPrefix] : null) ??
+    (refPrefix === "GRC" ? (click?.brand ?? "River Cruise Goa") : refPrefix && REF_PREFIXES[refPrefix] ? REF_PREFIXES[refPrefix] : null) ??
     brandFromSource([
       sourceName,
       lead._embedded?.source?.name,
@@ -281,7 +300,74 @@ function leadRow(
   };
 }
 
-type ClickRef = { ref: string; gclid: string | null; kommo_lead_id: number | null };
+
+function leadRow(
+  lead: KommoLead,
+  contact: KommoContact | null,
+  sourceName: string | null,
+  click: ClickRef | null = null,
+) {
+  // Only Goa Cruising uses the extended attribution payload during the pilot.
+  if (!click || canonicalBrand(click.brand) !== "GoaCruising") return legacyLeadRow(lead, contact, sourceName, click);
+  if (click && !compatibleClick(lead, click)) click = null;
+  const fields = lead.custom_fields_values;
+  const phone = fieldValue(contact?.custom_fields_values, "PHONE");
+  const utmSource = fieldValue(fields, "UTM_SOURCE") ?? click?.utm_source ?? null;
+  const utmMedium = fieldValue(fields, "UTM_MEDIUM") ?? click?.utm_medium ?? null;
+  const utmCampaign = fieldValue(fields, "UTM_CAMPAIGN") ?? click?.utm_campaign ?? null;
+  // A matched website ref code fills the gclid when Kommo's own GCLID field is empty.
+  const gclid = fieldValue(fields, "GCLID") ?? click?.gclid ?? null;
+  const refCode =
+    fieldById(fields, ADS_FIELDS.ref_code) ?? fieldValue(fields, "REF_CODE", "Ref code", "Reference code") ?? click?.ref ?? null;
+  const tags = (lead._embedded?.tags ?? []).map((t) => t.name);
+  const channel = [sourceName, lead._embedded?.source?.name, lead.name, ...tags]
+    .filter(Boolean)
+    .join(" ");
+  const fieldTexts = (fields ?? []).flatMap((f) =>
+    (f.values ?? []).map((v) => (v.value == null ? null : String(v.value))),
+  );
+  // Use the stored click brand, never infer historical GRC ownership from its reused prefix.
+  const brand =
+    brandFromSelect(fields) ??
+    click?.brand ??
+    brandFromSource([
+      sourceName,
+      lead._embedded?.source?.name,
+      ...tags,
+      ...fieldTexts,
+      lead.name,
+    ]);
+  return {
+    kommo_lead_id: lead.id,
+    brand,
+    contact_name: contact?.name ?? null,
+    phone,
+    phone_digits: phoneDigits(phone),
+    source: normalizeLeadSource({ utmSource, utmMedium, gclid, channel }),
+    utm_source: utmSource,
+    utm_medium: utmMedium,
+    utm_campaign: utmCampaign,
+    ...Object.fromEntries(ATTR_KEYS.filter(k => k !== "utm_source" && k !== "utm_medium").flatMap(k => {
+      const id = ADS_FIELDS[k as keyof typeof ADS_FIELDS];
+      const value = (id ? fieldById(fields, id) : fieldValue(fields, k)) ?? click?.[k];
+      return value ? [[k, value]] : [];
+    })),
+    ...present("adgroup_name", fieldById(fields, ADS_FIELDS.adgroup_name) ?? adgroupName(fieldById(fields, ADS_FIELDS.adgroup_id) ?? click?.adgroup_id)),
+    ...present("landing_page", fieldById(fields, ADS_FIELDS.landing_page) ?? click?.landing_page),
+    ...present("gbraid", click?.gbraid),
+    ...present("wbraid", click?.wbraid),
+    ref_code: refCode,
+    gclid,
+    status: lead.status_id != null ? String(lead.status_id) : null,
+    raw_payload: { lead, contact },
+    lead_created_at: lead.created_at
+      ? new Date(lead.created_at * 1000).toISOString()
+      : null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+type ClickRef = { ref: string; brand: string; gclid: string | null; kommo_lead_id: number | null } & Partial<Record<typeof ATTR_KEYS[number] | "gbraid" | "wbraid" | "landing_page" | "utm_campaign", string | null>>;
 
 /** A ref code staff pasted into the lead (name, a REF_CODE field or any other field value). */
 function refFromLead(lead: KommoLead) {
@@ -306,10 +392,10 @@ async function clickForLead(env: KommoEnv, lead: KommoLead): Promise<ClickRef | 
   const supabase = serviceClient(env);
   const ref = refFromLead(lead);
   const { data, error } = ref
-    ? await supabase.from("click_refs").select("ref, gclid, kommo_lead_id").eq("ref", ref).maybeSingle()
+    ? await supabase.from("click_refs").select(CLICK_COLUMNS).eq("ref", ref).maybeSingle()
     : await supabase
         .from("click_refs")
-        .select("ref, gclid, kommo_lead_id")
+        .select(CLICK_COLUMNS)
         .eq("kommo_lead_id", lead.id)
         .order("matched_at", { ascending: true })
         .limit(1)
@@ -318,8 +404,12 @@ async function clickForLead(env: KommoEnv, lead: KommoLead): Promise<ClickRef | 
     console.error(`Kommo webhook: click_refs lookup for lead ${lead.id} failed`, error.message);
     return null;
   }
-  if (data && data.kommo_lead_id == null) await linkRef(env, data.ref, lead.id);
-  return data;
+  const click = data as unknown as ClickRef | null;
+  if (!click || !compatibleClick(lead, click)) return null;
+  if (click.kommo_lead_id != null) return click.kommo_lead_id === lead.id ? click : null;
+  await linkRef(env, click.ref, lead.id);
+  const { data: linked } = await supabase.from("click_refs").select(CLICK_COLUMNS).eq("ref", click.ref).eq("kommo_lead_id", lead.id).maybeSingle();
+  return linked as unknown as ClickRef | null;
 }
 
 /** Record that `ref` belongs to `leadId`. First lead wins; later matches are ignored. */
@@ -336,7 +426,7 @@ async function linkRef(env: KommoEnv, ref: string, leadId: number) {
  * Write the click's gclid into the lead's GCLID field in Kommo (KOMMO_GCLID_FIELD_ID, default 579936)
  * and leave a note, so staff see the ad click in Kommo too. Only when the field is still empty.
  */
-async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
+async function legacyWriteGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
   if (!click.gclid || fieldValue(lead.custom_fields_values, "GCLID")) return;
   const fieldId = Number(process.env.KOMMO_GCLID_FIELD_ID || 579936);
   try {
@@ -361,25 +451,67 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
   }
 }
 
+
+async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
+  if (canonicalBrand(click.brand) !== "GoaCruising") return legacyWriteGclidToKommo(env, lead, click);
+  const fields = lead.custom_fields_values;
+  const updates: { field_id: number; values: { value: string }[] }[] = [];
+  function add(id: number | undefined, value: string | null | undefined) {
+    if (id && value && !fieldById(fields, id)) updates.push({ field_id: id, values: [{ value }] });
+  }
+  const existingGclid = fieldValue(fields, "GCLID");
+  if (existingGclid && click.gclid && existingGclid !== click.gclid) return;
+  if (!existingGclid) add(Number(process.env.KOMMO_GCLID_FIELD_ID || 579936), click.gclid);
+  for (const key of ["utm_source","utm_medium","utm_campaign","utm_content","utm_term"] as const) {
+    const field = fields?.find(f => [f.field_code, f.field_name].some(n => n?.toLowerCase() === key));
+    // Built-in empty statistics fields may be absent from the lead response; resolve metadata below.
+    if (!fieldValue(fields, key)) {
+      if (field?.field_id) add(field.field_id, click[key]);
+      else if (click[key]) {
+        try {
+          const meta = await kommoGet<{ _embedded?: { custom_fields?: KommoCustomField[] } }>(env.subdomain, env.token, "/leads/custom_fields?limit=250");
+          const match = meta?._embedded?.custom_fields?.find(f => [f.field_code, f.field_name, (f as {code?:string}).code, (f as {name?:string}).name].some(n => n?.toLowerCase() === key));
+          const id = match?.field_id ?? (match as {id?:number} | undefined)?.id;
+          add(id ?? undefined, click[key]);
+        } catch { console.warn("Kommo attribution: statistics metadata unavailable"); }
+      }
+    }
+  }
+  for (const key of ["campaign_id","adgroup_id","creative_id","matchtype","device","network","landing_page"] as const) add(ADS_FIELDS[key], click[key]);
+  const existingGroup = fieldById(fields, ADS_FIELDS.adgroup_id);
+  if (!existingGroup || existingGroup === click.adgroup_id) add(ADS_FIELDS.adgroup_name, adgroupName(existingGroup ?? click.adgroup_id));
+  add(ADS_FIELDS.ref_code, click.ref);
+  if (!updates.length) return;
+  try {
+    await kommoFetch(env.subdomain, env.token, `/leads/${lead.id}`, { method: "PATCH", body: { custom_fields_values: updates } });
+  } catch (e) {
+    console.error(`Kommo webhook: attribution write failed for lead ${lead.id}`, e instanceof Error ? e.message : e);
+  }
+}
+
 /** A chat message carried a ref code: link it to the lead, then re-sync that lead. */
 async function handleRefMessage(msg: { ref: string; leadId: number | null; contactId: number | null }) {
   const env = kommoEnv();
   if (!env) return;
   let leadId = msg.leadId;
   if (!leadId && msg.contactId) {
-    // Message filed on the contact: use the contact's newest lead.
+    // Contact-only messages are ambiguous when multiple leads exist.
     const contact = await kommoGet<{ _embedded?: { leads?: { id: number }[] } }>(
       env.subdomain,
       env.token,
       `/contacts/${msg.contactId}?with=leads`,
     );
     const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
-    leadId = ids.length ? Math.max(...ids) : null;
+    leadId = msg.ref.startsWith("GC-") ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
   }
   if (!leadId) {
     console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
     return;
   }
+  const lead = await kommoGet<KommoLead>(env.subdomain, env.token, `/leads/${leadId}?with=contacts,source_id`);
+  const { data } = await serviceClient(env).from("click_refs").select(CLICK_COLUMNS).eq("ref", msg.ref).maybeSingle();
+  const click = data as unknown as ClickRef | null;
+  if (!lead || !allowedPipeline(lead.pipeline_id) || !click || !compatibleClick(lead, click)) return;
   await linkRef(env, msg.ref, leadId);
   await syncLead(leadId);
 }
@@ -495,12 +627,12 @@ async function backfillLeads(fromDate: string) {
     if (leads.length) {
       const { data } = await supabase
         .from("click_refs")
-        .select("ref, gclid, kommo_lead_id")
+        .select(CLICK_COLUMNS)
         .in(
           "kommo_lead_id",
           leads.map((l) => l.id),
         );
-      for (const c of data ?? []) if (c.kommo_lead_id) clicks.set(c.kommo_lead_id, c);
+      for (const c of (data ?? []) as unknown as ClickRef[]) if (c.kommo_lead_id && !clicks.has(c.kommo_lead_id)) clicks.set(c.kommo_lead_id, c);
     }
 
     const rows = await Promise.all(
@@ -510,14 +642,14 @@ async function backfillLeads(fromDate: string) {
           lead,
           id ? (contacts.get(id) ?? null) : null,
           await sourceName(lead.source_id),
-          clicks.get(lead.id) ?? null,
+          (() => { const c = clicks.get(lead.id); return c && compatibleClick(lead, c) ? c : null; })(),
         );
       }),
     );
     if (rows.length) {
       const { error } = await supabase
         .from("kommo_leads")
-        .upsert(rows, { onConflict: "kommo_lead_id" });
+        .upsert(rows, { onConflict: "kommo_lead_id", defaultToNull: false });
       if (error) {
         console.error(
           `Kommo backfill: saving page ${page} failed`,

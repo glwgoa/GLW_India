@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
+import { readAttribution } from "@/lib/ads-attribution";
 
 /**
  * POST /api/click-refs, called by the GTM "WhatsApp ref code" tag on the brand websites and by
@@ -28,6 +29,29 @@ const ALLOWED_ORIGINS = new Set(
     .map((o) => o.trim())
     .filter(Boolean),
 );
+
+
+// Known website origins may only submit references for their own brand.
+// Additional origins require an explicit prefix mapping, not just CORS permission.
+const ORIGIN_PREFIXES: Record<string, string> = {
+  "https://goacruising.com": "GC",
+  "https://www.goacruising.com": "GC",
+  "https://dinnercruise.goacruising.com": "GC",
+  "https://lifeonyachts.in": "LOY",
+  "https://www.lifeonyachts.in": "LOY",
+  "https://goarivercruise.com": "GRC",
+  "https://www.goarivercruise.com": "GRC",
+  "https://waterz.in": "WZ",
+  "https://www.waterz.in": "WZ",
+};
+function originPrefix(origin: string): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(ORIGIN_PREFIXES, origin)) return ORIGIN_PREFIXES[origin];
+  try {
+    const extra = JSON.parse(process.env.CLICK_REF_ORIGIN_PREFIXES_JSON || "{}");
+    const prefix = Object.prototype.hasOwnProperty.call(extra, origin) ? extra[origin] : undefined;
+    return typeof prefix === "string" && Object.prototype.hasOwnProperty.call(REF_PREFIXES, prefix) ? prefix : undefined;
+  } catch { return undefined; }
+}
 
 // Per-instance limit; enough to stop a single script hammering the table.
 const WINDOW_MS = 60_000;
@@ -81,13 +105,17 @@ export async function POST(request: NextRequest) {
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(raw);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid payload");
   } catch {
     return new NextResponse(null, { status: 400, headers });
   }
 
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
   if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
-  const brand = REF_PREFIXES[ref.split("-")[0] as keyof typeof REF_PREFIXES];
+  const prefix = ref.split("-")[0];
+  if ((prefix === "GC" || originPrefix(origin) === "GC") && originPrefix(origin) !== prefix) return new NextResponse(null, { status: 403, headers });
+  // Preserve existing GRC ownership until its separate migration.
+  const brand = prefix === "GRC" ? "River Cruise Goa" : REF_PREFIXES[prefix];
 
   const gclid = clean(body.gclid, 255);
   const gbraid = clean(body.gbraid, 255);
@@ -114,31 +142,66 @@ export async function POST(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return new NextResponse(null, { status: 500, headers });
+  const attribution = readAttribution(body);
   const utmCampaign = clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/);
   const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
-  const { error } = isForm
-    ? // Update an existing row's details but never blank out click IDs it already has.
-      await table.upsert(
-        {
-          ref,
-          brand,
-          source: "form",
-          name,
-          phone,
-          travel_date: clean(body.travel_date, 10, /^\d{4}-\d{2}-\d{2}$/),
-          guests: clean(body.guests, 20, /^[0-9A-Za-z +\u2013-]+$/),
-          landing_page: landingPage,
-          ...(gclid && { gclid }),
-          ...(gbraid && { gbraid }),
-          ...(wbraid && { wbraid }),
-          ...(utmCampaign && { utm_campaign: utmCampaign }),
-        },
-        { onConflict: "ref" },
-      )
-    : await table.upsert(
-        { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign },
-        { onConflict: "ref", ignoreDuplicates: true },
-      );
+  // Non-pilot brands retain their existing ingestion behaviour.
+  if (prefix !== "GC") {
+    const { error } = isForm
+      ? // Update an existing row's details but never blank out click IDs it already has.
+        await table.upsert(
+          {
+            ref,
+            brand,
+            source: "form",
+            name,
+            phone,
+            travel_date: clean(body.travel_date, 10, /^\d{4}-\d{2}-\d{2}$/),
+            guests: clean(body.guests, 20, /^[0-9A-Za-z +\u2013-]+$/),
+            landing_page: landingPage,
+            ...(gclid && { gclid }),
+            ...(gbraid && { gbraid }),
+            ...(wbraid && { wbraid }),
+            ...(utmCampaign && { utm_campaign: utmCampaign }),
+          },
+          { onConflict: "ref" },
+        )
+      : await table.upsert(
+          { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign },
+          { onConflict: "ref", ignoreDuplicates: true },
+        );
+  
+    if (error) { console.error("click-refs: legacy insert failed", error.message); return new NextResponse(null, { status: 500, headers }); }
+    return new NextResponse(null, { status: 204, headers });
+  }
+  // Insert first, never overwrite an existing reference by upsert.
+  const clickFields = { ref, brand, gclid, gbraid, wbraid, landing_page: landingPage, utm_campaign: utmCampaign, ...attribution };
+  const formFields = { source: "form", name, phone,
+    travel_date: clean(body.travel_date, 10, /^\d{4}-\d{2}-\d{2}$/),
+    guests: clean(body.guests, 20, /^[0-9A-Za-z +\u2013-]+$/) };
+  const { data: inserted, error: insertError } = await table.upsert(
+    isForm ? { ...clickFields, ...formFields } : clickFields,
+    { onConflict: "ref", ignoreDuplicates: true },
+  ).select("ref").maybeSingle();
+  if (insertError) {
+    console.error("click-refs: insert failed", insertError.message);
+    return new NextResponse(null, { status: 500, headers });
+  }
+  if (inserted) return new NextResponse(null, { status: 204, headers });
+  // Legacy GTM may have created a click row before a form is submitted.
+  // Permit filling that row only once, while unclaimed, with matching brand and click IDs.
+  const { data: existing, error: lookupError } = await table.select("brand,gclid,gbraid,wbraid,phone,kommo_lead_id").eq("ref", ref).maybeSingle();
+  if (lookupError) return new NextResponse(null, { status: 500, headers });
+  if (!existing || existing.brand !== brand || existing.gclid !== gclid || existing.gbraid !== gbraid || existing.wbraid !== wbraid)
+    return new NextResponse(null, { status: 409, headers });
+  if (!isForm) return new NextResponse(null, { status: 204, headers });
+  if (existing.phone || existing.kommo_lead_id != null) return new NextResponse(null, { status: 409, headers });
+  let query = table.update(formFields).eq("ref", ref).eq("brand", brand).is("phone", null).is("kommo_lead_id", null);
+  for (const [column, value] of Object.entries({gclid, gbraid, wbraid})) {
+    query = value === null ? query.is(column, null) : query.eq(column, value);
+  }
+  const { data: filled, error } = await query.select("ref").maybeSingle();
+  if (!error && !filled) return new NextResponse(null, { status: 409, headers });
   if (error) {
     console.error("click-refs: insert failed", error.message);
     return new NextResponse(null, { status: 500, headers });
