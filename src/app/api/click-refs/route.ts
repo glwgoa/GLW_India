@@ -30,6 +30,29 @@ const ALLOWED_ORIGINS = new Set(
     .filter(Boolean),
 );
 
+
+// Known website origins may only submit references for their own brand.
+// Additional origins require an explicit prefix mapping, not just CORS permission.
+const ORIGIN_PREFIXES: Record<string, string> = {
+  "https://goacruising.com": "GC",
+  "https://www.goacruising.com": "GC",
+  "https://dinnercruise.goacruising.com": "GC",
+  "https://lifeonyachts.in": "LOY",
+  "https://www.lifeonyachts.in": "LOY",
+  "https://goarivercruise.com": "GRC",
+  "https://www.goarivercruise.com": "GRC",
+  "https://waterz.in": "WZ",
+  "https://www.waterz.in": "WZ",
+};
+function originPrefix(origin: string): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(ORIGIN_PREFIXES, origin)) return ORIGIN_PREFIXES[origin];
+  try {
+    const extra = JSON.parse(process.env.CLICK_REF_ORIGIN_PREFIXES_JSON || "{}");
+    const prefix = Object.prototype.hasOwnProperty.call(extra, origin) ? extra[origin] : undefined;
+    return typeof prefix === "string" && Object.prototype.hasOwnProperty.call(REF_PREFIXES, prefix) ? prefix : undefined;
+  } catch { return undefined; }
+}
+
 // Per-instance limit; enough to stop a single script hammering the table.
 const WINDOW_MS = 60_000;
 const MAX_PER_WINDOW = 20;
@@ -89,7 +112,9 @@ export async function POST(request: NextRequest) {
 
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
   if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
-  const brand = REF_PREFIXES[ref.split("-")[0] as keyof typeof REF_PREFIXES];
+  const prefix = ref.split("-")[0];
+  if (originPrefix(origin) !== prefix) return new NextResponse(null, { status: 403, headers });
+  const brand = REF_PREFIXES[prefix];
 
   const gclid = clean(body.gclid, 255);
   const gbraid = clean(body.gbraid, 255);
