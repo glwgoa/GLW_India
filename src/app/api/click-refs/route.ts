@@ -113,7 +113,9 @@ export async function POST(request: NextRequest) {
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
   if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
   const prefix = ref.split("-")[0];
-  if ((prefix === "GC" || originPrefix(origin) === "GC") && originPrefix(origin) !== prefix) return new NextResponse(null, { status: 403, headers });
+  const extendedPrefixes = new Set(["GC", "LOY"]);
+  const expectedPrefix = originPrefix(origin);
+  if ((extendedPrefixes.has(prefix) || (expectedPrefix && extendedPrefixes.has(expectedPrefix))) && expectedPrefix !== prefix) return new NextResponse(null, { status: 403, headers });
   // Preserve existing GRC ownership until its separate migration.
   const brand = prefix === "GRC" ? "River Cruise Goa" : REF_PREFIXES[prefix];
 
@@ -146,7 +148,7 @@ export async function POST(request: NextRequest) {
   const utmCampaign = clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/);
   const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
   // Non-pilot brands retain their existing ingestion behaviour.
-  if (prefix !== "GC") {
+  if (!extendedPrefixes.has(prefix)) {
     const { error } = isForm
       ? // Update an existing row's details but never blank out click IDs it already has.
         await table.upsert(
