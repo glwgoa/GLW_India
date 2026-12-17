@@ -1,5 +1,6 @@
 import { INVOICE_TERMS, sellerFor } from "@/lib/gst-config";
 import { formatInr } from "@/lib/gst";
+import { saveFile } from "@/lib/save-file";
 import type { GstDocument, GstLineItem } from "@/types/gst-document";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -294,5 +295,5 @@ export async function downloadGstPdf(
     pdf.text(`This is a ${kind} and not a tax invoice.`, 105, noteY + 5, { align: "center" });
   }
 
-  pdf.save(`${doc.doc_number.replace(/\//g, "-")}.pdf`);
+  await saveFile(`${doc.doc_number.replace(/\//g, "-")}.pdf`, pdf.output("blob"));
 }
