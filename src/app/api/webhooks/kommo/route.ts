@@ -172,7 +172,7 @@ function present(key: string, value: string | null | undefined) {
 }
 function extendedAttributionBrand(brand: string) {
   const canonical = canonicalBrand(brand);
-  return canonical === "GoaCruising" || canonical === "Life on Yachts";
+  return canonical === "GoaCruising" || canonical === "Life on Yachts" || canonical === "Waterz Goa";
 }
 function compatibleClick(lead: KommoLead, click: ClickRef) {
   const fields = lead.custom_fields_values;
@@ -311,7 +311,7 @@ function leadRow(
   sourceName: string | null,
   click: ClickRef | null = null,
 ) {
-  // Goa Cruising and Life on Yachts use the extended attribution payload.
+  // Goa Cruising, Life on Yachts and Waterz use the extended attribution payload.
   if (!click || !extendedAttributionBrand(click.brand)) return legacyLeadRow(lead, contact, sourceName, click);
   if (click && !compatibleClick(lead, click)) click = null;
   const fields = lead.custom_fields_values;
@@ -506,7 +506,7 @@ async function handleRefMessage(msg: { ref: string; leadId: number | null; conta
       `/contacts/${msg.contactId}?with=leads`,
     );
     const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
-    leadId = /^(GC|LOY)-/.test(msg.ref) ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
+    leadId = /^(GC|LOY|WZ)-/.test(msg.ref) ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
   }
   if (!leadId) {
     console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
