@@ -170,6 +170,10 @@ function fieldById(fields: KommoCustomField[] | null | undefined, id: number) {
 function present(key: string, value: string | null | undefined) {
   return value ? { [key]: value } : {};
 }
+function extendedAttributionBrand(brand: string) {
+  const canonical = canonicalBrand(brand);
+  return canonical === "GoaCruising" || canonical === "Life on Yachts";
+}
 function compatibleClick(lead: KommoLead, click: ClickRef) {
   const fields = lead.custom_fields_values;
   const existingGclid = fieldValue(fields, "GCLID") ?? fieldById(fields, Number(process.env.KOMMO_GCLID_FIELD_ID || 579936));
@@ -307,8 +311,8 @@ function leadRow(
   sourceName: string | null,
   click: ClickRef | null = null,
 ) {
-  // Only Goa Cruising uses the extended attribution payload during the pilot.
-  if (!click || canonicalBrand(click.brand) !== "GoaCruising") return legacyLeadRow(lead, contact, sourceName, click);
+  // Goa Cruising and Life on Yachts use the extended attribution payload.
+  if (!click || !extendedAttributionBrand(click.brand)) return legacyLeadRow(lead, contact, sourceName, click);
   if (click && !compatibleClick(lead, click)) click = null;
   const fields = lead.custom_fields_values;
   const phone = fieldValue(contact?.custom_fields_values, "PHONE");
@@ -453,7 +457,7 @@ async function legacyWriteGclidToKommo(env: KommoEnv, lead: KommoLead, click: Cl
 
 
 async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
-  if (canonicalBrand(click.brand) !== "GoaCruising") return legacyWriteGclidToKommo(env, lead, click);
+  if (!extendedAttributionBrand(click.brand)) return legacyWriteGclidToKommo(env, lead, click);
   const fields = lead.custom_fields_values;
   const updates: { field_id: number; values: { value: string }[] }[] = [];
   function add(id: number | undefined, value: string | null | undefined) {
@@ -502,7 +506,7 @@ async function handleRefMessage(msg: { ref: string; leadId: number | null; conta
       `/contacts/${msg.contactId}?with=leads`,
     );
     const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
-    leadId = msg.ref.startsWith("GC-") ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
+    leadId = /^(GC|LOY)-/.test(msg.ref) ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
   }
   if (!leadId) {
     console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
