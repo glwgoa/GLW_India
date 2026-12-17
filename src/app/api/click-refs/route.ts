@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
   if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
   const prefix = ref.split("-")[0];
-  const extendedPrefixes = new Set(["GC", "LOY"]);
+  const extendedPrefixes = new Set(["GC", "LOY", "WZ"]);
   const expectedPrefix = originPrefix(origin);
   if ((extendedPrefixes.has(prefix) || (expectedPrefix && extendedPrefixes.has(expectedPrefix))) && expectedPrefix !== prefix) return new NextResponse(null, { status: 403, headers });
   // Preserve existing GRC ownership until its separate migration.
