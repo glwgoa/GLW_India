@@ -80,7 +80,7 @@ export function MobileBottomNav({ profile }: { profile: Profile }) {
   return (
     <nav
       aria-label="Primary"
-      className="fixed inset-x-0 bottom-0 z-50 flex h-16 items-center justify-around border-t border-white/10 bg-[#0b49a6]/95 px-2 pb-[env(safe-area-inset-bottom)] pt-2 backdrop-blur-md"
+      className="fixed inset-x-0 bottom-0 z-50 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-center overflow-x-auto overscroll-x-contain border-t border-white/10 bg-[#0b49a6]/95 px-1 pb-[env(safe-area-inset-bottom)] pt-2 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {items.map((item) => {
         const active = isActive(pathname, item.href);
@@ -92,7 +92,8 @@ export function MobileBottomNav({ profile }: { profile: Profile }) {
             prefetch={item.href === "/inventory" ? false : true}
             aria-label={item.label}
             aria-current={active ? "page" : undefined}
-            className={`flex flex-col items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
+            ref={active ? (el) => el?.scrollIntoView({ inline: "center", block: "nearest" }) : undefined}
+            className={`flex min-w-16 flex-1 shrink-0 flex-col items-center gap-1 rounded-lg px-2 py-1 transition-colors ${
               active ? "text-white" : "text-white/60 hover:text-white/90"
             }`}
           >
@@ -102,7 +103,7 @@ export function MobileBottomNav({ profile }: { profile: Profile }) {
         );
       })}
 
-      <form action={signOut} className="flex flex-col items-center">
+      <form action={signOut} className="flex min-w-16 flex-1 shrink-0 flex-col items-center">
         <button
           type="submit"
           aria-label="Sign out"

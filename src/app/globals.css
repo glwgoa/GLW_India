@@ -185,11 +185,25 @@ input[type="time"] {
   .sidebar-shell {
     display: none;
   }
+  /* Fixed app frame: the page itself never scrolls, only the content area does,
+     so the top search bar and the bottom tab bar stay put. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   .dashboard-main {
     padding-left: 0;
+    height: 100svh;
+    min-height: 0;
   }
   .mobile-shell {
-    padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+    min-height: 0;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
   }
 }
 
