@@ -405,8 +405,7 @@ type ClickRef = { ref: string; brand: string; gclid: string | null; kommo_lead_i
 /** A ref code staff pasted into the lead (name, a REF_CODE field or any other field value). */
 function refFromLead(lead: KommoLead) {
   const texts = [
-    fieldById(lead.custom_fields_values, ADS_FIELDS.ref_code),
-    fieldById(lead.custom_fields_values, WEBSITE_REFERENCE_FIELD),
+    ...(UNIVERSAL_ATTRIBUTION ? [fieldById(lead.custom_fields_values, ADS_FIELDS.ref_code), fieldById(lead.custom_fields_values, WEBSITE_REFERENCE_FIELD)] : []),
     lead.name,
     ...(lead.custom_fields_values ?? []).flatMap((f) =>
       (f.values ?? []).map((v) => (v.value == null ? null : String(v.value))),

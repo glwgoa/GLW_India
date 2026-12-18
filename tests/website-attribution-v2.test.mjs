@@ -3,19 +3,31 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
-const load = p => {
-  const js=stripTypeScriptTypes(read(p)).replace(/\bexport\s+(?=(?:const|function)\b)/g,'');
-  const ctx=vm.createContext({process:{env:{UNIVERSAL_ATTRIBUTION_ENABLED:'true'}}});
+const load = (p, released=false, env='true') => {
+  const source = released ? read(p).replace('UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED: boolean = false','UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED: boolean = true') : read(p);
+  const js=stripTypeScriptTypes(source).replace(/^import .*;$/gm,'').replace(/\bexport\s+(?=(?:const|function)\b)/g,'');
+  const ctx=vm.createContext({UNIVERSAL_ATTRIBUTION:released && env==='true',process:{env:{UNIVERSAL_ATTRIBUTION_ENABLED:env}}});
   vm.runInContext(js,ctx); return ctx;
 };
-const refs=load('src/lib/click-refs.ts');
+const disabled = load('src/lib/ads-attribution.ts');
+assert.equal(vm.runInContext('UNIVERSAL_ATTRIBUTION',disabled), false);
+assert.equal(disabled.canonicalBrand('Goa Yacht Rentals'),null);
+assert.equal(disabled.canonicalBrand('Goa Cruising'),'GoaCruising');
+const legacyRefs=load('src/lib/click-refs.ts');
+assert.equal(legacyRefs.findRef('GC-ABC234'),'GC-ABC234');
+assert.equal(legacyRefs.findRef('CG-ABCDEFGH2345'),null);
+assert.equal(legacyRefs.findRef('GYR-ABC234'),null);
+assert.equal(legacyRefs.findRef('DCG-ABC234'),null);
+const refs=load('src/lib/click-refs.ts',true);
 for(const prefix of ['WZ','LOY','GC','GYR','GRC','CG','DCG']) {
   assert.equal(refs.findRef(`Hello (Ref: ${prefix}-ABCDEFGH2345)`),prefix+'-ABCDEFGH2345');
 }
 assert.equal(refs.findRef('Old ref GC-ABCDEFGH23456'),null);
 assert.equal(refs.findRef('Old ref GC-ABC234'),'GC-ABC234');
 assert.equal(refs.findRef('Ref GC-000000'),null);
-const attr=load('src/lib/ads-attribution.ts');
+const attr=load('src/lib/ads-attribution.ts',true);
+assert.equal(vm.runInContext('UNIVERSAL_ATTRIBUTION',attr),true);
+assert.equal(vm.runInContext('UNIVERSAL_ATTRIBUTION',load('src/lib/ads-attribution.ts',true,'false')),false);
 assert.deepEqual(JSON.parse(JSON.stringify(attr.readAttribution({campaign_id:'123',adgroup_id:'{adgroupid}',utm_term:'private yacht',matchtype:'e'}))),{campaign_id:'123',utm_term:'private yacht',matchtype:'e'});
 // Exercise the exact production enum guard without loading Next/Supabase or making any requests.
 const webhook=stripTypeScriptTypes(read('src/app/api/webhooks/kommo/route.ts'));
