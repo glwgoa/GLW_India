@@ -8,6 +8,8 @@ const DEFAULT_PREFIXES: Record<string, string> = {
   GRC: "Goa River Cruise",
   WZ: "Waterz Goa",
   CG: "Cruise Goa",
+  GYR: "Goa Yacht Rentals",
+  DCG: "Dinner Cruise Goa",
 };
 
 /** Additional brands may be registered through server configuration. Existing prefixes cannot be overridden. */
@@ -23,12 +25,13 @@ function configuredPrefixes(): Record<string, string> {
 }
 export const REF_PREFIXES = configuredPrefixes();
 
-const REF_BODY = "[A-HJ-NP-Z2-9]{6}";
-export const REF_PATTERN = new RegExp(`^(${Object.keys(REF_PREFIXES).join("|")})-${REF_BODY}$`);
-const REF_IN_TEXT = new RegExp(`\\b(?:${Object.keys(REF_PREFIXES).join("|")})-${REF_BODY}\\b`, "i");
+const REF_BODY = "[A-HJ-NP-Z2-9]{12}|[A-HJ-NP-Z2-9]{6}";
+export const REF_PATTERN = new RegExp(`^(${Object.keys(REF_PREFIXES).join("|")})-(?:${REF_BODY})$`);
+const REF_IN_TEXT = new RegExp(`\\b(?:${Object.keys(REF_PREFIXES).join("|")})-(?:${REF_BODY})\\b`, "i");
 
 /** The first ref code in a piece of text (a WhatsApp message, a lead name, a field value), upper-cased. */
 export function findRef(text: string | null | undefined) {
   const m = text ? REF_IN_TEXT.exec(text) : null;
   return m ? m[0].toUpperCase() : null;
 }
+

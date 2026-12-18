@@ -4,7 +4,7 @@ import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
 import { kommoFetch, KommoError } from "@/lib/kommo";
 import { findRef, REF_PREFIXES } from "@/lib/click-refs";
-import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName } from "@/lib/ads-attribution";
+import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName, UNIVERSAL_ATTRIBUTION, WEBSITE_REFERENCE_FIELD, isUniversalRef } from "@/lib/ads-attribution";
 
 /**
  * Kommo "lead added / lead status changed" webhook: /api/webhooks/kommo?secret=...
@@ -74,7 +74,7 @@ type KommoCustomField = {
   field_id?: number | null;
   field_code?: string | null;
   field_name?: string | null;
-  values?: { value?: unknown; enum_code?: string | null }[];
+  values?: { value?: unknown; enum_code?: string | null; enum_id?: number }[];
 };
 
 type KommoLead = {
@@ -174,11 +174,38 @@ function extendedAttributionBrand(brand: string) {
   const canonical = canonicalBrand(brand);
   return canonical === "GoaCruising" || canonical === "Life on Yachts" || canonical === "Waterz Goa";
 }
+// Exact current Brand Master select enum IDs; never assign or change them from a message.
+const BRAND_SELECTIONS: Record<string, {brand: number; sources: number[]}> = {
+  WZ: {brand:1309643,sources:[1303957,1304341,1307885]},
+  LOY: {brand:1309645,sources:[1303961,1304387]},
+  GC: {brand:1309647,sources:[1303959,1304339]},
+  GYR: {brand:1309809,sources:[1309817]},
+  GRC: {brand:1309811,sources:[1303963]},
+  CG: {brand:1309813,sources:[1304003]},
+  DCG: {brand:1309815,sources:[1309819]},
+};
+function universalBrandMatches(lead: KommoLead, click: ClickRef, ready: boolean) {
+  const prefix = click.ref.split("-")[0];
+  const rule = BRAND_SELECTIONS[prefix];
+  if (!rule || REF_PREFIXES[prefix] !== click.brand) return false;
+  const enumId = (id: number) => lead.custom_fields_values?.find(f => f.field_id === id)?.values?.[0]?.enum_id;
+  const source = enumId(1886161), brand = enumId(1893223);
+  if (ready && (!source || !brand)) return false;
+  return (!source || rule.sources.includes(source)) && (!brand || brand === rule.brand);
+}
+function extendedClick(click: ClickRef) {
+  return (UNIVERSAL_ATTRIBUTION && isUniversalRef(click.ref)) || extendedAttributionBrand(click.brand);
+}
 function compatibleClick(lead: KommoLead, click: ClickRef) {
   const fields = lead.custom_fields_values;
   const existingGclid = fieldValue(fields, "GCLID") ?? fieldById(fields, Number(process.env.KOMMO_GCLID_FIELD_ID || 579936));
   if (existingGclid && existingGclid !== click.gclid) return false;
   const existingRef = fieldById(fields, ADS_FIELDS.ref_code);
+  const websiteRef = fieldById(fields, WEBSITE_REFERENCE_FIELD);
+  if (UNIVERSAL_ATTRIBUTION && websiteRef && websiteRef !== click.ref) return false;
+  if (isUniversalRef(click.ref)) {
+    if (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, false)) return false;
+  }
   if (existingRef && existingRef !== click.ref) return false;
   const selected = brandFromSelect(fields);
   if (!selected) return true;
@@ -312,7 +339,8 @@ function leadRow(
   click: ClickRef | null = null,
 ) {
   // Goa Cruising, Life on Yachts and Waterz use the extended attribution payload.
-  if (!click || !extendedAttributionBrand(click.brand)) return legacyLeadRow(lead, contact, sourceName, click);
+  if (click && isUniversalRef(click.ref) && (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, true))) click = null;
+  if (!click || !extendedClick(click)) return legacyLeadRow(lead, contact, sourceName, click);
   if (click && !compatibleClick(lead, click)) click = null;
   const fields = lead.custom_fields_values;
   const phone = fieldValue(contact?.custom_fields_values, "PHONE");
@@ -360,6 +388,7 @@ function leadRow(
     ...present("landing_page", fieldById(fields, ADS_FIELDS.landing_page) ?? click?.landing_page),
     ...present("gbraid", click?.gbraid),
     ...present("wbraid", click?.wbraid),
+    ...(UNIVERSAL_ATTRIBUTION && isUniversalRef(click?.ref ?? "") ? present("fbclid", click?.fbclid) : {}),
     ref_code: refCode,
     gclid,
     status: lead.status_id != null ? String(lead.status_id) : null,
@@ -371,11 +400,13 @@ function leadRow(
   };
 }
 
-type ClickRef = { ref: string; brand: string; gclid: string | null; kommo_lead_id: number | null } & Partial<Record<typeof ATTR_KEYS[number] | "gbraid" | "wbraid" | "landing_page" | "utm_campaign", string | null>>;
+type ClickRef = { ref: string; brand: string; gclid: string | null; kommo_lead_id: number | null } & Partial<Record<typeof ATTR_KEYS[number] | "gbraid" | "wbraid" | "landing_page" | "utm_campaign" | "fbclid", string | null>>;
 
 /** A ref code staff pasted into the lead (name, a REF_CODE field or any other field value). */
 function refFromLead(lead: KommoLead) {
   const texts = [
+    fieldById(lead.custom_fields_values, ADS_FIELDS.ref_code),
+    fieldById(lead.custom_fields_values, WEBSITE_REFERENCE_FIELD),
     lead.name,
     ...(lead.custom_fields_values ?? []).flatMap((f) =>
       (f.values ?? []).map((v) => (v.value == null ? null : String(v.value))),
@@ -457,7 +488,8 @@ async function legacyWriteGclidToKommo(env: KommoEnv, lead: KommoLead, click: Cl
 
 
 async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
-  if (!extendedAttributionBrand(click.brand)) return legacyWriteGclidToKommo(env, lead, click);
+  if (isUniversalRef(click.ref) && (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, true))) return;
+  if (!extendedClick(click)) return legacyWriteGclidToKommo(env, lead, click);
   const fields = lead.custom_fields_values;
   const updates: { field_id: number; values: { value: string }[] }[] = [];
   function add(id: number | undefined, value: string | null | undefined) {
@@ -470,7 +502,10 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
     const field = fields?.find(f => [f.field_code, f.field_name].some(n => n?.toLowerCase() === key));
     // Built-in empty statistics fields may be absent from the lead response; resolve metadata below.
     if (!fieldValue(fields, key)) {
-      if (field?.field_id) add(field.field_id, click[key]);
+      if (isUniversalRef(click.ref)) {
+        const ids = {utm_source:579926,utm_medium:579922,utm_campaign:579924,utm_content:579920,utm_term:579928};
+        add(ids[key], click[key]);
+      } else if (field?.field_id) add(field.field_id, click[key]);
       else if (click[key]) {
         try {
           const meta = await kommoGet<{ _embedded?: { custom_fields?: KommoCustomField[] } }>(env.subdomain, env.token, "/leads/custom_fields?limit=250");
@@ -485,6 +520,10 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
   const existingGroup = fieldById(fields, ADS_FIELDS.adgroup_id);
   if (!existingGroup || existingGroup === click.adgroup_id) add(ADS_FIELDS.adgroup_name, adgroupName(existingGroup ?? click.adgroup_id));
   add(ADS_FIELDS.ref_code, click.ref);
+  if (UNIVERSAL_ATTRIBUTION) {
+    add(WEBSITE_REFERENCE_FIELD, click.ref);
+    if (isUniversalRef(click.ref)) add(579938, click.fbclid);
+  }
   if (!updates.length) return;
   try {
     await kommoFetch(env.subdomain, env.token, `/leads/${lead.id}`, { method: "PATCH", body: { custom_fields_values: updates } });
@@ -506,7 +545,7 @@ async function handleRefMessage(msg: { ref: string; leadId: number | null; conta
       `/contacts/${msg.contactId}?with=leads`,
     );
     const ids = (contact?._embedded?.leads ?? []).map((l) => l.id);
-    leadId = /^(GC|LOY|WZ)-/.test(msg.ref) ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
+    leadId = (isUniversalRef(msg.ref) || /^(GC|LOY|WZ)-/.test(msg.ref)) ? (ids.length === 1 ? ids[0] : null) : (ids.length ? Math.max(...ids) : null);
   }
   if (!leadId) {
     console.warn(`Kommo webhook: ref ${msg.ref} seen but no lead to attach it to`);
@@ -763,3 +802,4 @@ export async function POST(request: NextRequest) {
     refs: refMessages.length,
   });
 }
+

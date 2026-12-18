@@ -15,11 +15,14 @@ export function readAttribution(body: Record<string, unknown>): AdsAttribution {
   return out;
 }
 export const ADS_FIELDS = { campaign_id: 1893343, adgroup_id: 1893345, adgroup_name: 1893347, creative_id: 1893349, matchtype: 1893351, device: 1893353, network: 1893355, landing_page: 1893357, ref_code: 1893359 } as const;
-export const CLICK_COLUMNS = "ref, brand, gclid, kommo_lead_id, gbraid, wbraid, landing_page, utm_campaign, utm_source, utm_medium, utm_content, utm_term, campaign_id, adgroup_id, creative_id, matchtype, device, network";
+export const UNIVERSAL_ATTRIBUTION = process.env.UNIVERSAL_ATTRIBUTION_ENABLED === "true";
+export const WEBSITE_REFERENCE_FIELD = 1893381;
+export function isUniversalRef(ref: string) { return /^[A-Z]{2,8}-[A-HJ-NP-Z2-9]{12}$/.test(ref); }
+export const CLICK_COLUMNS = "ref, brand, gclid, kommo_lead_id, gbraid, wbraid, landing_page, utm_campaign, utm_source, utm_medium, utm_content, utm_term, campaign_id, adgroup_id, creative_id, matchtype, device, network" + (UNIVERSAL_ATTRIBUTION ? ", fbclid" : "");
 export function canonicalBrand(value: string | null | undefined): string | null {
   if (!value) return null;
   const key = value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const names: Record<string, string> = { goacruising: "GoaCruising", lifeonyachts: "Life on Yachts", lifeonyachtsgoa: "Life on Yachts", waterzgoa: "Waterz Goa", waterz: "Waterz Goa", goarivercruise: "Goa River Cruise", cruisegoa: "Cruise Goa" };
+  const names: Record<string, string> = { goacruising: "GoaCruising", goacruisingfb: "GoaCruising", lifeonyachts: "Life on Yachts", lifeonyachtsgoa: "Life on Yachts", waterzgoa: "Waterz Goa", waterz: "Waterz Goa", waterzfb: "Waterz Goa", gowaterz: "Waterz Goa", lifeonyachtsfb: "Life on Yachts", goarivercruise: "Goa River Cruise", cruisegoa: "Cruise Goa", goayachtrentals: "Goa Yacht Rentals", dinnercruisegoa: "Dinner Cruise Goa" };
   return Object.prototype.hasOwnProperty.call(names, key) ? names[key] : null;
 }
 /** Names must come from a verified ID mapping, never from a guessed keyword. */
@@ -31,3 +34,4 @@ export function adgroupName(id: string | null | undefined): string | null {
     return typeof name === "string" && name.trim() && name.length <= 250 ? name.trim() : null;
   } catch { return null; }
 }
+
