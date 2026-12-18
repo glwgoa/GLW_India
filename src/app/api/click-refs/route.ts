@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
-import { readAttribution } from "@/lib/ads-attribution";
+import { readAttribution, UNIVERSAL_ATTRIBUTION, isUniversalRef } from "@/lib/ads-attribution";
 
 /**
  * POST /api/click-refs, called by the GTM "WhatsApp ref code" tag on the brand websites and by
@@ -13,6 +14,14 @@ import { readAttribution } from "@/lib/ads-attribution";
  * its details on the ref row (also when the GTM tag created that row first). Returns no data.
  */
 
+const UNIVERSAL_ORIGINS: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    "waterz.in": "WZ", "lifeonyachts.in": "LOY", "goacruising.com": "GC",
+    "goarivercruise.com": "GRC", "goayachtrental.com": "GYR",
+    "cruisegoa.in": "CG", "dinnercruisegoa.co.in": "DCG",
+    "dinnercruise.goacruising.com": "GC",
+  }).flatMap(([host, prefix]) => [[`https://${host}`, prefix], [`https://www.${host}`, prefix]]),
+);
 const ALLOWED_ORIGINS = new Set(
   [
     "https://goacruising.com",
@@ -24,6 +33,7 @@ const ALLOWED_ORIGINS = new Set(
     "https://www.goarivercruise.com",
     "https://waterz.in",
     "https://www.waterz.in",
+    ...(UNIVERSAL_ATTRIBUTION ? Object.keys(UNIVERSAL_ORIGINS) : []),
     ...(process.env.CLICK_REFS_ORIGINS || "").split(","),
   ]
     .map((o) => o.trim())
@@ -110,8 +120,41 @@ export async function POST(request: NextRequest) {
     return new NextResponse(null, { status: 400, headers });
   }
 
+  // New opt-in protocol is additive: never change legacy ref ingestion.
+  if (body.version === 2) {
+    const prefix = UNIVERSAL_ORIGINS[origin];
+    if (!UNIVERSAL_ATTRIBUTION || !prefix || body.consent !== true)
+      return new NextResponse(null, { status: 403, headers });
+    let page: URL;
+    try { page = new URL(String(body.page)); } catch { return new NextResponse(null, { status: 400, headers }); }
+    if (page.origin !== origin || page.username || page.password)
+      return new NextResponse(null, { status: 400, headers });
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !key) return new NextResponse(null, { status: 503, headers });
+    const table = createClient(url, key, { auth: { persistSession: false } }).from("click_refs");
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const attribution = readAttribution(body);
+    const payload = {
+      brand: REF_PREFIXES[prefix],
+      source: (clean(body.gclid, 255) || clean(body.gbraid, 255) || clean(body.wbraid, 255)) ? "ad" : "website",
+      landing_page: (page.host + page.pathname).slice(0, 300),
+      gclid: clean(body.gclid, 255), gbraid: clean(body.gbraid, 255), wbraid: clean(body.wbraid, 255),
+      fbclid: clean(body.fbclid, 255),
+      utm_campaign: clean(body.utm_campaign, 200, /^[\w\-.%+ |:()]+$/),
+      ...attribution,
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ref = prefix + "-" + Array.from(randomBytes(12), n => alphabet[n & 31]).join("");
+      const { data, error } = await table.upsert({ ...payload, ref }, { onConflict: "ref", ignoreDuplicates: true }).select("ref").maybeSingle();
+      if (error) { console.error("universal click reference insert failed", error.code); return new NextResponse(null, { status: 503, headers }); }
+      if (data) return NextResponse.json({ ref }, { status: 201, headers: { ...headers, "Cache-Control": "no-store" } });
+    }
+    return new NextResponse(null, { status: 503, headers });
+  }
+
   const ref = typeof body.ref === "string" ? body.ref.trim().toUpperCase() : "";
-  if (!REF_PATTERN.test(ref)) return new NextResponse(null, { status: 400, headers });
+  if (!REF_PATTERN.test(ref) || isUniversalRef(ref)) return new NextResponse(null, { status: 400, headers });
   const prefix = ref.split("-")[0];
   const extendedPrefixes = new Set(["GC", "LOY", "WZ"]);
   const expectedPrefix = originPrefix(origin);
@@ -210,3 +253,4 @@ export async function POST(request: NextRequest) {
   }
   return new NextResponse(null, { status: 204, headers });
 }
+
