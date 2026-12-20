@@ -123,7 +123,8 @@ export async function POST(request: NextRequest) {
   // New opt-in protocol is additive: never change legacy ref ingestion.
   if (body.version === 2) {
     const prefix = UNIVERSAL_ORIGINS[origin];
-    if (!UNIVERSAL_ATTRIBUTION || !prefix || body.consent !== true)
+    // First universal protocol client is Waterz only; other brand ingestion stays legacy.
+    if (!UNIVERSAL_ATTRIBUTION || prefix !== "WZ" || body.consent !== true)
       return new NextResponse(null, { status: 403, headers });
     let page: URL;
     try { page = new URL(String(body.page)); } catch { return new NextResponse(null, { status: 400, headers }); }
