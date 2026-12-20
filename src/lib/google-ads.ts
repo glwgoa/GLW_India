@@ -201,6 +201,8 @@ export async function setBudgetAmount(accountId: string, budgetId: string, daily
 
 export type ClickConversion = {
   gclid?: string | null;
+  gbraid?: string | null;
+  wbraid?: string | null;
   /** Customer phone as typed; sent hashed (enhanced conversions for leads). */
   phone?: string | null;
   orderId: string;
@@ -224,7 +226,7 @@ export function adsDateTime(d: Date) {
 }
 
 /** Google's answer for one conversion in a batch upload. */
-export type UploadOutcome = { ok: true } | { ok: false; message: string };
+export type UploadOutcome = { ok: true; requestId?: string; warningCount?: number } | { ok: false; message: string };
 
 const DATA_MANAGER = "https://datamanager.googleapis.com/v1";
 
@@ -268,7 +270,7 @@ export async function uploadClickConversions(
           const c = items[i];
           const e164 = toE164(c.phone);
           return {
-            ...(c.gclid ? { adIdentifiers: { gclid: c.gclid } } : {}),
+            ...(c.gclid ? { adIdentifiers: { gclid: c.gclid } } : c.gbraid ? { adIdentifiers: { gbraid: c.gbraid } } : c.wbraid ? { adIdentifiers: { wbraid: c.wbraid } } : {}),
             ...(e164
               ? { userData: { userIdentifiers: [{ phoneNumber: createHash("sha256").update(e164).digest("hex") }] } }
               : {}),
@@ -283,7 +285,13 @@ export async function uploadClickConversions(
       }),
       cache: "no-store",
     });
-    if (res.ok) return outcomes;
+    if (res.ok) {
+      const response = await res.json().catch(() => ({}));
+      const requestId = typeof response.requestId === "string" && response.requestId ? response.requestId : undefined;
+      const warningCount = Array.isArray(response.fieldWarnings) ? response.fieldWarnings.length : 0;
+      for (const i of pending) outcomes[i] = { ok: true, requestId, warningCount };
+      return outcomes;
+    }
     const json = await res.json().catch(() => ({}));
     const message: string = json?.error?.message ?? `Data Manager request failed (${res.status}).`;
     if (res.status !== 400) throw new Error(message);
@@ -293,7 +301,7 @@ export async function uploadClickConversions(
     );
     const bad = new Map<number, string>();
     for (const v of violations) {
-      const m = v.field?.match(/^events\[(\d+)\]/);
+      const m = v.field?.match(/^events(?:\.events)?\[(\d+)\]/);
       if (m && pending[Number(m[1])] != null) bad.set(pending[Number(m[1])], `${v.field}: ${v.description ?? message}`);
     }
     if (bad.size === 0) {
@@ -305,4 +313,23 @@ export async function uploadClickConversions(
   }
   for (const i of pending) outcomes[i] = { ok: false, message: "Rejected again after removing invalid events." };
   return outcomes;
+}
+
+/** Checks asynchronous processing, not whether the conversion matched an ad click. */
+export async function retrieveConversionRequestStatus(requestId: string, customerId: string, actionId: string) {
+  const e = env();
+  if (!e) throw new Error("Google Ads is not connected.");
+  const token = await accessToken(e, "https://www.googleapis.com/auth/datamanager");
+  const res = await fetch(`${DATA_MANAGER}/requestStatus:retrieve?${new URLSearchParams({ requestId })}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Data Manager status request failed (${res.status}).`);
+  const json = await res.json();
+  const statuses = Array.isArray(json.requestStatusPerDestination) ? json.requestStatusPerDestination : [];
+  const matches = statuses.filter((s: { destination?: { operatingAccount?: { accountId?: string }; productDestinationId?: string } }) =>
+    s.destination?.operatingAccount?.accountId === customerId && s.destination?.productDestinationId === actionId);
+  if (matches.length !== 1) return "REQUEST_STATUS_UNKNOWN";
+  const status: unknown = matches[0].requestStatus;
+  if (status === "SUCCESS" || status === "FAILED" || status === "PARTIAL_SUCCESS" || status === "PROCESSING") return status;
+  return "REQUEST_STATUS_UNKNOWN";
 }

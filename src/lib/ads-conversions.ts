@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { computeProfit } from "@/lib/booking-pricing";
 import { isGoogleAdsConfigured, toE164, uploadClickConversions, type ClickConversion } from "@/lib/google-ads";
 import type { BookingRow } from "@/types/booking";
+import { syncAdsConversionsV2 } from "@/lib/ads-conversions-v2";
 
 // Google matches clicks for 90 days, so older bookings can't be attributed.
 const MAX_AGE_DAYS = 85;
@@ -26,8 +27,15 @@ export type SyncResult = { sent: number; rejected: number; skipped: number; erro
  * timed at the booking's creation (same as the CSV feed). Marks each row sent or
  * rejected. Network/auth failures leave rows untouched for the next run.
  */
-export async function syncAdsConversions(opts: { validateOnly?: boolean } = {}): Promise<SyncResult> {
+export async function syncAdsConversions(opts: { validateOnly?: boolean; checkStatus?: boolean } = {}): Promise<SyncResult> {
   const result: SyncResult = { sent: 0, rejected: 0, skipped: 0 };
+  // Never let a preview deployment upload live conversions, even with production credentials.
+  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "development") {
+    return { ...result, error: "Conversion uploads disabled outside production." };
+  }
+  if (process.env.ADS_CONVERSION_V2_ENABLED === "true") {
+    return syncAdsConversionsV2(DESTINATIONS, opts);
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key || !isGoogleAdsConfigured()) return { ...result, error: "Google Ads or Supabase is not configured." };
