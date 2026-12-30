@@ -1,8 +1,9 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
-import { kommoFetch, KommoError } from "@/lib/kommo";
+import { KommoError } from "@/lib/kommo";
+import { attributionKommoFetch as kommoFetch, attributionGuardEnabled, rethrowGuardFailure } from "@/lib/kommo-attribution-guard";
 import { findRef, REF_PREFIXES } from "@/lib/click-refs";
 import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName, UNIVERSAL_ATTRIBUTION, WEBSITE_REFERENCE_FIELD, isUniversalRef } from "@/lib/ads-attribution";
 
@@ -268,7 +269,7 @@ function sourceLookup(env: KommoEnv) {
         id,
         kommoGet<{ name?: string }>(env.subdomain, env.token, `/sources/${id}`)
           .then((s) => s?.name ?? null)
-          .catch(() => null),
+          .catch((error) => { rethrowGuardFailure(error); return null; }),
       );
     }
     return cache.get(id)!;
@@ -436,13 +437,15 @@ async function clickForLead(env: KommoEnv, lead: KommoLead): Promise<ClickRef | 
         .maybeSingle();
   if (error) {
     console.error(`Kommo webhook: click_refs lookup for lead ${lead.id} failed`, error.message);
+    if (attributionGuardEnabled()) throw new Error("Click reference lookup failed");
     return null;
   }
   const click = data as unknown as ClickRef | null;
   if (!click || !compatibleClick(lead, click)) return null;
   if (click.kommo_lead_id != null) return click.kommo_lead_id === lead.id ? click : null;
   await linkRef(env, click.ref, lead.id);
-  const { data: linked } = await supabase.from("click_refs").select(CLICK_COLUMNS).eq("ref", click.ref).eq("kommo_lead_id", lead.id).maybeSingle();
+  const { data: linked, error: linkedError } = await supabase.from("click_refs").select(CLICK_COLUMNS).eq("ref", click.ref).eq("kommo_lead_id", lead.id).maybeSingle();
+  if (linkedError && attributionGuardEnabled()) throw new Error("Click reference verification failed");
   return linked as unknown as ClickRef | null;
 }
 
@@ -453,7 +456,10 @@ async function linkRef(env: KommoEnv, ref: string, leadId: number) {
     .update({ kommo_lead_id: leadId, matched_at: new Date().toISOString() })
     .eq("ref", ref)
     .is("kommo_lead_id", null);
-  if (error) console.error(`Kommo webhook: linking ${ref} to lead ${leadId} failed`, error.message);
+  if (error) {
+    if (attributionGuardEnabled()) throw new Error("Click reference link failed");
+    console.error(`Kommo webhook: linking ${ref} to lead ${leadId} failed`, error.message);
+  }
 }
 
 /**
@@ -478,6 +484,7 @@ async function legacyWriteGclidToKommo(env: KommoEnv, lead: KommoLead, click: Cl
       ],
     });
   } catch (e) {
+    rethrowGuardFailure(e);
     console.error(
       `Kommo webhook: writing GCLID to lead ${lead.id} failed`,
       e instanceof Error ? e.message : e,
@@ -497,6 +504,7 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
   const existingGclid = fieldValue(fields, "GCLID");
   if (existingGclid && click.gclid && existingGclid !== click.gclid) return;
   if (!existingGclid) add(Number(process.env.KOMMO_GCLID_FIELD_ID || 579936), click.gclid);
+  let metadata: Promise<{ _embedded?: { custom_fields?: KommoCustomField[] } } | null> | undefined;
   for (const key of ["utm_source","utm_medium","utm_campaign","utm_content","utm_term"] as const) {
     const field = fields?.find(f => [f.field_code, f.field_name].some(n => n?.toLowerCase() === key));
     // Built-in empty statistics fields may be absent from the lead response; resolve metadata below.
@@ -507,11 +515,11 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
       } else if (field?.field_id) add(field.field_id, click[key]);
       else if (click[key]) {
         try {
-          const meta = await kommoGet<{ _embedded?: { custom_fields?: KommoCustomField[] } }>(env.subdomain, env.token, "/leads/custom_fields?limit=250");
+          const meta = await (metadata ??= kommoGet<{ _embedded?: { custom_fields?: KommoCustomField[] } }>(env.subdomain, env.token, "/leads/custom_fields?limit=250"));
           const match = meta?._embedded?.custom_fields?.find(f => [f.field_code, f.field_name, (f as {code?:string}).code, (f as {name?:string}).name].some(n => n?.toLowerCase() === key));
           const id = match?.field_id ?? (match as {id?:number} | undefined)?.id;
           add(id ?? undefined, click[key]);
-        } catch { console.warn("Kommo attribution: statistics metadata unavailable"); }
+        } catch (error) { rethrowGuardFailure(error); console.warn("Kommo attribution: statistics metadata unavailable"); }
       }
     }
   }
@@ -527,6 +535,7 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
   try {
     await kommoFetch(env.subdomain, env.token, `/leads/${lead.id}`, { method: "PATCH", body: { custom_fields_values: updates } });
   } catch (e) {
+    rethrowGuardFailure(e);
     console.error(`Kommo webhook: attribution write failed for lead ${lead.id}`, e instanceof Error ? e.message : e);
   }
 }
@@ -551,11 +560,13 @@ async function handleRefMessage(msg: { ref: string; leadId: number | null; conta
     return;
   }
   const lead = await kommoGet<KommoLead>(env.subdomain, env.token, `/leads/${leadId}?with=contacts,source_id`);
-  const { data } = await serviceClient(env).from("click_refs").select(CLICK_COLUMNS).eq("ref", msg.ref).maybeSingle();
+  const { data, error: refError } = await serviceClient(env).from("click_refs").select(CLICK_COLUMNS).eq("ref", msg.ref).maybeSingle();
+  if (refError && attributionGuardEnabled()) throw new Error("Message reference lookup failed");
   const click = data as unknown as ClickRef | null;
   if (!lead || !allowedPipeline(lead.pipeline_id) || !click || !compatibleClick(lead, click)) return;
   await linkRef(env, msg.ref, leadId);
-  await syncLead(leadId);
+  await syncLead(leadId, attributionGuardEnabled() ? lead : undefined);
+  return leadId;
 }
 
 /** Remove a lead deleted in Kommo. Linked bookings keep their data; their kommo_lead_id becomes null. */
@@ -570,11 +581,11 @@ async function deleteLead(leadId: number) {
 }
 
 /** Fetch one lead plus its main contact and save it. Safe to repeat: upserts on kommo_lead_id. */
-async function syncLead(leadId: number) {
+async function syncLead(leadId: number, knownLead?: KommoLead) {
   const env = kommoEnv();
   if (!env) return;
 
-  const lead = await kommoGet<KommoLead>(
+  const lead = knownLead ?? await kommoGet<KommoLead>(
     env.subdomain,
     env.token,
     `/leads/${leadId}?with=contacts,source_id`,
@@ -608,8 +619,10 @@ async function syncLead(leadId: number) {
     .upsert(leadRow(lead, contact, sourceName, click), {
       onConflict: "kommo_lead_id",
     });
-  if (error)
+  if (error) {
+    if (attributionGuardEnabled()) throw new Error("Attribution CRM upsert failed");
     console.error(`Kommo webhook: saving lead ${leadId} failed`, error.message);
+  }
 }
 
 /**
@@ -729,6 +742,7 @@ export async function POST(request: NextRequest) {
       };
       // One-off import: {"backfill_from": "2026-11-01"}
       if (json.backfill_from) {
+        if (attributionGuardEnabled()) return NextResponse.json({ error: "Bulk backfill disabled during guarded recovery" }, { status: 409 });
         const fromDate = json.backfill_from;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
           return NextResponse.json(
@@ -759,6 +773,54 @@ export async function POST(request: NextRequest) {
     const form = new URLSearchParams(body);
     ({ sync: leadIds, remove: deletedIds } = leadIdsFromForm(form));
     refMessages = refMessagesFromForm(form);
+  }
+
+  // Opt-in only. Journal minimal event coordinates before acknowledging; no raw chat content,
+  // contact names, phones, credentials, or access tokens. Failed/abandoned entries remain
+  // available for operator-reviewed recovery; no automatic replay is enabled.
+  if (attributionGuardEnabled()) {
+    const env = kommoEnv();
+    if (!env) return NextResponse.json({ error: "Attribution configuration missing" }, { status: 503 });
+    const supabase = serviceClient(env);
+    const eventId = randomUUID();
+    const uniqueRefs = [...new Map(refMessages.map(m => [`${m.ref}:${m.leadId}:${m.contactId}`, m])).values()];
+    const uniqueDeletes = [...new Set(deletedIds)];
+    const uniqueLeads = [...new Set(leadIds)].filter(id => !uniqueDeletes.includes(id));
+    if (!uniqueRefs.length && !uniqueDeletes.length && !uniqueLeads.length) {
+      return NextResponse.json({ ok: true, leads: 0, deleted: 0, refs: 0 });
+    }
+    const { error: journalError } = await supabase.from("kommo_attribution_webhook_events").insert({
+      id: eventId, sync_ids: uniqueLeads, deleted_ids: uniqueDeletes, ref_messages: uniqueRefs,
+    });
+    if (journalError) {
+      console.error("Kommo attribution: journal insert failed");
+      return NextResponse.json({ error: "Webhook not accepted; journal unavailable" }, { status: 503 });
+    }
+    after(async () => {
+      try {
+        const { error: startError } = await supabase.from("kommo_attribution_webhook_events")
+          .update({ state: "processing", updated_at: new Date().toISOString() }).eq("id", eventId);
+        if (startError) throw new Error("Journal state update failed");
+        const synced = new Set<number>();
+        for (const id of uniqueDeletes) await deleteLead(id);
+        for (const msg of uniqueRefs) {
+          if (msg.leadId && uniqueDeletes.includes(msg.leadId)) continue;
+          const matched = await handleRefMessage(msg);
+          if (matched) synced.add(matched);
+        }
+        for (const id of uniqueLeads) if (!synced.has(id)) await syncLead(id);
+        const { error: doneError } = await supabase.from("kommo_attribution_webhook_events")
+          .update({ state: "done", updated_at: new Date().toISOString(), failure_code: null }).eq("id", eventId);
+        if (doneError) throw new Error("Journal completion update failed");
+      } catch (error) {
+        const failureCode = error instanceof KommoError ? `kommo_${error.status}` : "deferred_or_sync_error";
+        console.error("Kommo attribution: event requires review", eventId, failureCode);
+        const { error: markError } = await supabase.from("kommo_attribution_webhook_events")
+          .update({ state: "review", updated_at: new Date().toISOString(), failure_code: failureCode }).eq("id", eventId);
+        if (markError) console.error("Kommo attribution: failed to persist review state", eventId);
+      }
+    });
+    return NextResponse.json({ ok: true, queued: true, event_id: eventId });
   }
 
   after(async () => {
