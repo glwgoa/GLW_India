@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { REF_PATTERN, REF_PREFIXES } from "@/lib/click-refs";
-import { readAttribution, UNIVERSAL_ATTRIBUTION, isUniversalRef } from "@/lib/ads-attribution";
+import { readAttribution, UNIVERSAL_ATTRIBUTION, LOY_GBP_ATTRIBUTION, isLoyGbpPayload, isUniversalRef } from "@/lib/ads-attribution";
 
 /**
  * POST /api/click-refs, called by the GTM "WhatsApp ref code" tag on the brand websites and by
@@ -123,7 +123,8 @@ export async function POST(request: NextRequest) {
   // New opt-in protocol is additive: never change legacy ref ingestion.
   if (body.version === 2) {
     const prefix = UNIVERSAL_ORIGINS[origin];
-    if (!UNIVERSAL_ATTRIBUTION || !prefix || body.consent !== true)
+    const loyPilot = LOY_GBP_ATTRIBUTION && prefix === "LOY" && isLoyGbpPayload(body);
+    if ((!UNIVERSAL_ATTRIBUTION && !loyPilot) || !prefix || body.consent !== true)
       return new NextResponse(null, { status: 403, headers });
     let page: URL;
     try { page = new URL(String(body.page)); } catch { return new NextResponse(null, { status: 400, headers }); }

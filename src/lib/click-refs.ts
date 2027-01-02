@@ -1,4 +1,4 @@
-import { UNIVERSAL_ATTRIBUTION } from "@/lib/ads-attribution";
+import { UNIVERSAL_ATTRIBUTION, LOY_GBP_ATTRIBUTION } from "@/lib/ads-attribution";
 
 /**
  * Ad-click ref codes ("GC-4K7Q2X") that the brand websites add to pre-filled WhatsApp messages.
@@ -28,7 +28,8 @@ export const REF_PREFIXES = configuredPrefixes();
 
 const REF_BODY = UNIVERSAL_ATTRIBUTION ? "[A-HJ-NP-Z2-9]{12}|[A-HJ-NP-Z2-9]{6}" : "[A-HJ-NP-Z2-9]{6}";
 export const REF_PATTERN = new RegExp(`^(${Object.keys(REF_PREFIXES).join("|")})-(?:${REF_BODY})$`);
-const REF_IN_TEXT = new RegExp(`\\b(?:${Object.keys(REF_PREFIXES).join("|")})-(?:${REF_BODY})\\b`, "i");
+const LOY_PILOT_PATTERN = LOY_GBP_ATTRIBUTION ? "|LOY-[A-HJ-NP-Z2-9]{12}" : "";
+const REF_IN_TEXT = new RegExp(`\\b(?:(?:${Object.keys(REF_PREFIXES).join("|")})-(?:${REF_BODY})${LOY_PILOT_PATTERN})\\b`, "i");
 
 /** The first ref code in a piece of text (a WhatsApp message, a lead name, a field value), upper-cased. */
 export function findRef(text: string | null | undefined) {
