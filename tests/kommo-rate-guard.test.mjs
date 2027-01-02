@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {acquireKommoSlot, retryAfterSeconds, KommoGuardError} from '../src/lib/kommo-rate-guard.ts';
+let now=0, reservations=0;
+const clock=()=>now, delay=async (ms)=>{now+=ms};
+const successful={reserve:async()=> ++reservations===1?{permitted:false,wait_ms:400,paused:false}:{permitted:true,wait_ms:0,paused:false},pause:async()=>{}};
+await acquireKommoSlot(successful,clock,delay);
+assert.equal(now,400);
+assert.equal(reservations,2);
+await assert.rejects(acquireKommoSlot({...successful,reserve:async()=>({permitted:false,wait_ms:0,paused:true})},clock,delay),e=>e instanceof KommoGuardError && e.reason==='paused');
+await assert.rejects(acquireKommoSlot({...successful,reserve:async()=>({permitted:false,wait_ms:9000,paused:false})},clock,delay),e=>e.reason==='busy');
+await assert.rejects(acquireKommoSlot({...successful,reserve:async()=>{throw new Error('network')}},clock,delay),e=>e.reason==='unavailable');
+assert.equal(retryAfterSeconds('10'),300);
+assert.equal(retryAfterSeconds('600'),600);
+assert.equal(retryAfterSeconds('invalid'),300);
+assert.equal(retryAfterSeconds('999999999'),86400);
+console.log('PASS: shared-slot client policy fixture, backlog boundary, 403 pause, 429 delay, store failure; no live API calls.');
