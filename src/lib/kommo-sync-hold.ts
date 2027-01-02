@@ -23,3 +23,19 @@ export async function holdBatch(batch: HoldBatch, persist: (b: HoldBatch)=>Promi
   await persist(batch); // acknowledge ONLY after durable insertion
   return {ok:true,queued:true};
 }
+
+export type QueueMode = "off" | "capture" | "hold";
+// Production capture activation is restricted to the existing GLW custom host.
+// Preview/other project domains remain off, and no implicit hold is possible.
+export function queueMode(setting: string | undefined, env: string | undefined, host: string): QueueMode {
+  if (setting === "off") return "off";
+  if (env !== "production" || host !== "glw-india-ops.mrrtechsolutions.com") return "off";
+  if (setting === "hold") return "hold";
+  if (setting === undefined || setting === "capture") return "capture";
+  return "off";
+}
+export async function captureBatch(batch: HoldBatch, persist: (b: HoldBatch)=>Promise<void>, reportFailure:()=>void) {
+  try { await holdBatch(batch,persist); }
+  catch { reportFailure(); }
+  // Capture is additive: existing processing always continues, even if storage fails.
+}
