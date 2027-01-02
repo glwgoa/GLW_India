@@ -6,7 +6,7 @@ const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
 const load = (p, released=false, env='true') => {
   const source = released ? read(p).replace('UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED: boolean = false','UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED: boolean = true') : read(p);
   const js=stripTypeScriptTypes(source).replace(/^import .*;$/gm,'').replace(/\bexport\s+(?=(?:const|function)\b)/g,'');
-  const ctx=vm.createContext({UNIVERSAL_ATTRIBUTION:released && env==='true',process:{env:{UNIVERSAL_ATTRIBUTION_ENABLED:env}}});
+  const ctx=vm.createContext({UNIVERSAL_ATTRIBUTION:released && env==='true',LOY_GBP_ATTRIBUTION:false,process:{env:{UNIVERSAL_ATTRIBUTION_ENABLED:env}}});
   vm.runInContext(js,ctx); return ctx;
 };
 const disabled = load('src/lib/ads-attribution.ts');

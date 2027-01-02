@@ -18,6 +18,16 @@ export const ADS_FIELDS = { campaign_id: 1893343, adgroup_id: 1893345, adgroup_n
 // First production release must remain inactive regardless of environment configuration.
 export const UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED: boolean = false;
 export const UNIVERSAL_ATTRIBUTION = UNIVERSAL_ATTRIBUTION_RELEASE_APPROVED && process.env.UNIVERSAL_ATTRIBUTION_ENABLED === "true";
+// Narrow, independently reversible pilot: only LOY GBP organic traffic.
+export const LOY_GBP_ATTRIBUTION = process.env.LOY_GBP_ATTRIBUTION_ENABLED === "true";
+export function isLoyGbpPayload(body: Record<string, unknown>) {
+  return body.utm_source === "google" && body.utm_medium === "organic" &&
+    body.utm_campaign === "gbp_lifeonyachts" &&
+    !["gclid","gbraid","wbraid","fbclid","campaign_id","adgroup_id","creative_id"].some(k => body[k] != null && body[k] !== "");
+}
+export function isEnabledUniversalRef(ref: string) {
+  return isUniversalRef(ref) && (UNIVERSAL_ATTRIBUTION || (LOY_GBP_ATTRIBUTION && ref.startsWith("LOY-")));
+}
 export const WEBSITE_REFERENCE_FIELD = 1893381;
 export function isUniversalRef(ref: string) { return /^[A-Z]{2,8}-[A-HJ-NP-Z2-9]{12}$/.test(ref); }
 export const CLICK_COLUMNS = "ref, brand, gclid, kommo_lead_id, gbraid, wbraid, landing_page, utm_campaign, utm_source, utm_medium, utm_content, utm_term, campaign_id, adgroup_id, creative_id, matchtype, device, network" + (UNIVERSAL_ATTRIBUTION ? ", fbclid" : "");

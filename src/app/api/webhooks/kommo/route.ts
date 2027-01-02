@@ -4,7 +4,7 @@ import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
 import { kommoFetch, KommoError } from "@/lib/kommo";
 import { findRef, REF_PREFIXES } from "@/lib/click-refs";
-import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName, UNIVERSAL_ATTRIBUTION, WEBSITE_REFERENCE_FIELD, isUniversalRef } from "@/lib/ads-attribution";
+import { ADS_FIELDS, ATTR_KEYS, CLICK_COLUMNS, canonicalBrand, adgroupName, UNIVERSAL_ATTRIBUTION, WEBSITE_REFERENCE_FIELD, isUniversalRef, isEnabledUniversalRef, isLoyGbpPayload } from "@/lib/ads-attribution";
 
 /**
  * Kommo "lead added / lead status changed" webhook: /api/webhooks/kommo?secret=...
@@ -202,9 +202,21 @@ function compatibleClick(lead: KommoLead, click: ClickRef) {
   if (existingGclid && existingGclid !== click.gclid) return false;
   const existingRef = fieldById(fields, ADS_FIELDS.ref_code);
   const websiteRef = fieldById(fields, WEBSITE_REFERENCE_FIELD);
-  if (UNIVERSAL_ATTRIBUTION && websiteRef && websiteRef !== click.ref) return false;
+  if ((UNIVERSAL_ATTRIBUTION || isEnabledUniversalRef(click.ref)) && websiteRef && websiteRef !== click.ref) return false;
   if (isUniversalRef(click.ref)) {
-    if (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, false)) return false;
+    if (!isEnabledUniversalRef(click.ref) || !universalBrandMatches(lead, click, false)) return false;
+    // The independent pilot cannot claim a non-GBP or paid reference.
+    if (!UNIVERSAL_ATTRIBUTION) {
+      if (!isLoyGbpPayload(click)) return false;
+      // Refuse to mix organic metadata with any conflicting existing paid/campaign evidence.
+      const ids = {utm_source:579926,utm_medium:579922,utm_campaign:579924};
+      for (const key of ["utm_source","utm_medium","utm_campaign"] as const) {
+        const value = fieldValue(fields, key) ?? fieldById(fields, ids[key]);
+        if (value && value !== click[key]) return false;
+      }
+      if (fieldValue(fields, "GBRAID", "WBRAID", "FBCLID") ||
+          [ADS_FIELDS.campaign_id, ADS_FIELDS.adgroup_id, ADS_FIELDS.creative_id].some(id => fieldById(fields,id))) return false;
+    }
   }
   if (existingRef && existingRef !== click.ref) return false;
   const selected = brandFromSelect(fields);
@@ -339,7 +351,7 @@ function leadRow(
   click: ClickRef | null = null,
 ) {
   // Goa Cruising, Life on Yachts and Waterz use the extended attribution payload.
-  if (click && isUniversalRef(click.ref) && (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, true))) click = null;
+  if (click && isUniversalRef(click.ref) && (!isEnabledUniversalRef(click.ref) || !universalBrandMatches(lead, click, true))) click = null;
   if (!click || !extendedClick(click)) return legacyLeadRow(lead, contact, sourceName, click);
   if (click && !compatibleClick(lead, click)) click = null;
   const fields = lead.custom_fields_values;
@@ -487,7 +499,7 @@ async function legacyWriteGclidToKommo(env: KommoEnv, lead: KommoLead, click: Cl
 
 
 async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef) {
-  if (isUniversalRef(click.ref) && (!UNIVERSAL_ATTRIBUTION || !universalBrandMatches(lead, click, true))) return;
+  if (isUniversalRef(click.ref) && (!isEnabledUniversalRef(click.ref) || !universalBrandMatches(lead, click, true))) return;
   if (!extendedClick(click)) return legacyWriteGclidToKommo(env, lead, click);
   const fields = lead.custom_fields_values;
   const updates: { field_id: number; values: { value: string }[] }[] = [];
@@ -519,7 +531,7 @@ async function writeGclidToKommo(env: KommoEnv, lead: KommoLead, click: ClickRef
   const existingGroup = fieldById(fields, ADS_FIELDS.adgroup_id);
   if (!existingGroup || existingGroup === click.adgroup_id) add(ADS_FIELDS.adgroup_name, adgroupName(existingGroup ?? click.adgroup_id));
   add(ADS_FIELDS.ref_code, click.ref);
-  if (UNIVERSAL_ATTRIBUTION) {
+  if (UNIVERSAL_ATTRIBUTION || isEnabledUniversalRef(click.ref)) {
     add(WEBSITE_REFERENCE_FIELD, click.ref);
     if (isUniversalRef(click.ref)) add(579938, click.fbclid);
   }
