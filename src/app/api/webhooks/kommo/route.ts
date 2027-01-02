@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { buildHoldBatch, holdBatch, captureBatch, queueMode, type HoldBatch } from "@/lib/kommo-sync-hold";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { createClient as createServiceRoleClient } from "@supabase/supabase-js";
 import { normalizeLeadSource, phoneDigits } from "@/lib/lead-source";
@@ -714,12 +715,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const mode = queueMode(process.env.KOMMO_SYNC_QUEUE_MODE, process.env.VERCEL_ENV, request.nextUrl.hostname);
+  const holdMode = mode === "hold";
   const body = await request.text();
   const contentType = request.headers.get("content-type") ?? "";
+  const manual = contentType.includes("application/json");
   let leadIds: number[] = [];
   let deletedIds: number[] = [];
   let refMessages: ReturnType<typeof refMessagesFromForm> = [];
-  if (contentType.includes("application/json")) {
+  if (manual) {
     // Manual tests: {"lead_id": 123} or {"lead_ids": [1, 2]}
     try {
       const json = JSON.parse(body) as {
@@ -729,6 +733,7 @@ export async function POST(request: NextRequest) {
       };
       // One-off import: {"backfill_from": "2026-11-01"}
       if (json.backfill_from) {
+        if (holdMode) return NextResponse.json({ error: "CRM sync held; bulk backfill disabled" }, { status: 503 });
         const fromDate = json.backfill_from;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
           return NextResponse.json(
@@ -759,6 +764,45 @@ export async function POST(request: NextRequest) {
     const form = new URLSearchParams(body);
     ({ sync: leadIds, remove: deletedIds } = leadIdsFromForm(form));
     refMessages = refMessagesFromForm(form);
+  }
+
+  async function persistQueueBatch(row: HoldBatch, timeoutMs: number) {
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !key) throw new Error("Missing hold queue configuration");
+    const db = createServiceRoleClient(url, key, { auth: { persistSession: false } });
+    const { error } = await db.from("kommo_sync_hold_events").insert(row).abortSignal(AbortSignal.timeout(timeoutMs));
+    if (error) throw new Error("Hold queue insert failed");
+  }
+
+  if (mode === "capture" && !manual) {
+    // Bound the additional acknowledgement latency. Do not change the legacy
+    // response or processing when storage is unavailable.
+    await captureBatch(buildHoldBatch(leadIds, deletedIds, refMessages), row=>persistQueueBatch(row,650),
+      ()=>console.error("Kommo capture queue: persistence failed; legacy processing continues"));
+  }
+
+  if (holdMode) {
+    // Store only parsed identifiers and the existing ref code, never raw request bodies,
+    // message text, credentials, contact details, or the webhook query string.
+    const batch = buildHoldBatch(leadIds, deletedIds, refMessages);
+    try {
+      const result = await holdBatch(batch, row=>persistQueueBatch(row,1200));
+      // Deleting a CRM mirror row is local-only; keep the existing deletion path.
+      // Queue the delivery first so recovery can review its ordering/current CRM state.
+      if (batch.delete_ids.length) after(async () => {
+        for (const id of batch.delete_ids) {
+          try { await deleteLead(id); }
+          catch { console.error("Kommo hold queue: local lead deletion failed"); }
+        }
+      });
+      return NextResponse.json({ ...result, leads: batch.sync_ids.length, deleted: batch.delete_ids.length, refs: batch.reference_events.length });
+    } catch {
+      // Do not falsely acknowledge / fall through to a blocked API. Escalate this
+      // in monitoring; Kommo may redeliver. Compare native CRM exports if needed.
+      console.error("Kommo hold queue: persistence failed");
+      return NextResponse.json({ error: "Hold queue unavailable" }, { status: 503 });
+    }
   }
 
   after(async () => {

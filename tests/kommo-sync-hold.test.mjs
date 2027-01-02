@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {buildHoldBatch,holdBatch,captureBatch,queueMode} from '../src/lib/kommo-sync-hold.ts';
+const r={ref:'LOY-ABC234',leadId:12,contactId:14,phone:'should-not-be-stored',text:'should-not-be-stored'};
+const batch=buildHoldBatch([12,12,0,-1,1.5,NaN],[12,13,13],[r,r,{ref:'unsafe text',leadId:1,contactId:1}]);
+assert.deepEqual(batch,{sync_ids:[12],delete_ids:[12,13],reference_events:[{ref:'LOY-ABC234',leadId:12,contactId:14}]});
+let saved=[];
+assert.deepEqual(await holdBatch(batch,async row=>{saved.push(row)}),{ok:true,queued:true});
+assert.equal(saved.length,1);
+assert.deepEqual(await holdBatch(buildHoldBatch([],[],[]),async ()=>{throw Error('unexpected write')}),{ok:true,queued:false});
+await assert.rejects(holdBatch(batch,async ()=>{throw Error('storage failure')}));
+assert.equal(saved.length,1);
+console.log('PASS: identifiers only; intra-delivery dedupe; conflicting delete/sync kept; persistence before acknowledgement; failure propagated.');
+
+const host="glw-india-ops.mrrtechsolutions.com";
+assert.equal(queueMode(undefined,"production",host),"capture");
+assert.equal(queueMode("off","production",host),"off");
+assert.equal(queueMode(undefined,"preview",host),"off");
+assert.equal(queueMode("capture","preview",host),"off");
+assert.equal(queueMode(undefined,"production","other.vercel.app"),"off");
+assert.equal(queueMode("hold","production","other.vercel.app"),"off");
+assert.equal(queueMode("hold","production",host),"hold");
+let failures=0, legacyContinued=false;
+await captureBatch(batch,async()=>{throw Error("fixture DB outage")},()=>{failures++});
+legacyContinued=true;
+assert.equal(failures,1);assert.equal(legacyContinued,true);
+await captureBatch(batch,async row=>{saved.push(row)},()=>{throw Error("unexpected failure")});
+assert.equal(saved.length,2);
+console.log("PASS: production custom-host capture only; preview off; explicit off fallback; storage failure does not prevent legacy continuation.");
